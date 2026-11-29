@@ -150,3 +150,6 @@ export function matchesSearch(b: BookInfo, needle: string): boolean {
 		b.authors.some((a) => a.toLocaleLowerCase().includes(needle))
 	);
 }
+
+/** "1 book", "3 books". */
+export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

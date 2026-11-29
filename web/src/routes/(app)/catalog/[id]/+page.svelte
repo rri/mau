@@ -13,7 +13,7 @@
 		today
 	} from '#lib/actions.ts';
 	import { fmtDate, fmtMonthDay, readingSpan, UNKNOWN_DATE } from '#lib/dates.ts';
-	import { bookInfo, eventsOf, liveBooks, pagesOn, progressText } from '#lib/derive.ts';
+	import { bookInfo, eventsOf, liveBooks, pagesOn, plural, progressText } from '#lib/derive.ts';
 	import { library } from '#lib/library.svelte.ts';
 	import { modal } from '#lib/modal.ts';
 	import { uuidv7 } from '#lib/sync/ids.ts';
@@ -29,6 +29,8 @@
 	import ProgressSlider from '#lib/components/ProgressSlider.svelte';
 	import StartForm from '#lib/components/StartForm.svelte';
 	import { origin } from '#lib/origin.svelte.ts';
+	import { booksLibraries, defaultLibrary } from '#lib/libraries.ts';
+	import LibraryPicker from '#lib/components/LibraryPicker.svelte';
 
 	const FORMATS = ['Hardcover', 'Paperback', 'Ebook', 'Audiobook'];
 
@@ -186,6 +188,17 @@
 		if (info) library.commit([{ type: 'tag.set', book_id: info.book.id, tag, present: false }]);
 	}
 
+	// ---- Libraries ----------------------------------------------------------
+	/** The libraries holding the book (a book added on this device and not
+	 *  synced yet: the default one, where it's going). */
+	const inLibs = $derived.by(() => {
+		if (!info) return [];
+		const ids = info.book.library_ids;
+		if (ids.length) return booksLibraries(library.view, ids);
+		const d = defaultLibrary(library.view);
+		return d ? [d] : [];
+	});
+
 	// ---- Copies -------------------------------------------------------------
 	const copies = $derived(
 		[...library.view.copies.values()].filter((c) => c.book_id === id && !c.deleted)
@@ -195,6 +208,13 @@
 	let newFormat = $state('Paperback');
 	let newEdition = $state('');
 	let newLocation = $state('');
+	let newLibrary = $state('');
+	function openAddCopy() {
+		// The default library if it holds the book, else the first that does.
+		newLibrary = (inLibs.find((l) => l.default) ?? inLibs[0])?.id ?? '';
+		adding = true;
+	}
+	const libName = (lid: string) => library.view.libraries.get(lid)?.name ?? '';
 
 	function editionLabel(e: EditionRow | undefined): string {
 		if (!e) return 'Unknown edition';
@@ -210,6 +230,7 @@
 				type: 'copy.create',
 				id: uuidv7(),
 				book_id: info.book.id,
+				...(newLibrary ? { library_id: newLibrary } : {}),
 				format: newFormat,
 				location: newLocation.trim(),
 				edition_id: newEdition || null
@@ -271,19 +292,6 @@
 		if (info && deleting) deleteReading(info, deleting.id);
 		deleting = null;
 	}
-
-	// ---- Remove ------------------------------------------------------------------
-	let confirmRemove = $state(false);
-	function remove() {
-		if (!info) return;
-		// Read before deleting: afterwards the book (and `info`) is gone.
-		const { title } = info;
-		library.commit([{ type: 'book.delete', id: info.book.id }]);
-		confirmRemove = false;
-		toasts.show(`Removed ${title} from your library`);
-		goto('/catalog', { replaceState: true });
-	}
-	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 </script>
 
 <svelte:window onclick={() => (menu = false)} />
@@ -323,15 +331,6 @@
 							>Suggest for shared catalog</button
 						>
 					{/if}
-					<button
-						type="button"
-						role="menuitem"
-						class="danger"
-						onclick={() => {
-							menu = false;
-							confirmRemove = true;
-						}}>Remove from library</button
-					>
 				</div>
 			{/if}
 		</div>
@@ -350,7 +349,11 @@
 				</div>{/each}
 			{#if info.work?.first_year}<div class="pub">First published {info.work.first_year}</div>{/if}
 			{#if info.work?.private}<div class="pub">
-					{info.work.suggested ? 'Suggested for the shared catalog' : 'Only you can see this entry'}
+					{info.work.suggested
+						? 'Suggested for the shared catalog'
+						: inLibs.some((l) => l.owners.length > 1)
+							? 'Only the owners of its libraries can see this entry'
+							: 'Only you can see this entry'}
 				</div>{/if}
 			{#if overridden}
 				<div class="pub">
@@ -359,6 +362,13 @@
 					>
 				</div>
 			{/if}
+			<div class="libline">
+				<LibraryPicker
+					ids={[info.book.id]}
+					label="File in…"
+					onleft={() => goto('/catalog', { replaceState: true })}
+				/>
+			</div>
 		</div>
 	</header>
 
@@ -385,10 +395,10 @@
 			<div>
 				<span class="pill {info.state}"
 					>{info.state === 'active'
-						? 'Active'
+						? 'Currently Reading'
 						: info.state === 'finished'
-							? 'Finished'
-							: 'Inactive'}</span
+							? 'Read'
+							: 'Shelved'}</span
 				>
 				{#if r && info.state === 'finished'}<div class="bar"><span></span></div>
 				{:else if r}<ProgressSlider
@@ -400,7 +410,7 @@
 					{#if pagesEditing && r}
 						<ProgressEditor {info} ondone={() => (pagesEditing = false)} />
 					{:else if info.state === 'finished'}
-						<!-- The pill already says Finished: only the date, when known. -->
+						<!-- The pill already says Read: only the date, when known. -->
 						{#if r?.finished_on && r.finished_on !== UNKNOWN_DATE}<span
 								>{fmtDate(r.finished_on)}</span
 							>{/if}
@@ -485,9 +495,7 @@
 	<section class="block">
 		<h2>
 			<span>Copies{copies.length ? ' · owned' : ''}</span>
-			{#if !adding}<button class="link" type="button" onclick={() => (adding = true)}
-					>+ Add copy</button
-				>{/if}
+			{#if !adding}<button class="link" type="button" onclick={openAddCopy}>+ Add copy</button>{/if}
 		</h2>
 		{#if copies.length}
 			<ul class="copies">
@@ -495,6 +503,7 @@
 					<li>
 						<div>
 							<b>{c.format}</b> · <span class="muted">{c.location || 'No location'}</span>
+							{#if libName(c.library_id)}<span class="muted"> · {libName(c.library_id)}</span>{/if}
 							<div class="ed">{editionLabel(editions.find((e) => e.id === c.edition_id))}</div>
 						</div>
 						<button
@@ -524,9 +533,16 @@
 						></label
 					>
 				</div>
-				<label class="field"
-					>Location<input bind:value={newLocation} placeholder="e.g. Office, top shelf" /></label
-				>
+				<div class="two">
+					<label class="field"
+						>Location<input bind:value={newLocation} placeholder="e.g. Office, top shelf" /></label
+					>
+					<label class="field"
+						>Library<select bind:value={newLibrary}
+							>{#each inLibs as l (l.id)}<option value={l.id}>{l.name}</option>{/each}</select
+						></label
+					>
+				</div>
 				<div class="row-end">
 					<button class="btn" type="button" onclick={() => (adding = false)}>Cancel</button>
 					<button class="btn primary" type="submit">Add copy</button>
@@ -635,36 +651,12 @@
 					This permanently deletes the reading{deleting.days
 						? ` with ${plural(deleting.days, 'day', 'days')} of activity`
 						: ''}.
-					{info.readings.length === 1 ? 'With no reading left, the book is Inactive again.' : ''} This
+					{info.readings.length === 1 ? 'With no reading left, the book is Shelved again.' : ''} This
 					can't be undone.
 				</p>
 				<div class="row-end">
 					<button class="btn" type="button" onclick={() => (deleting = null)}>Cancel</button>
 					<button class="btn danger" type="button" onclick={confirmDelete}>Delete</button>
-				</div>
-			</div>
-		</div>
-	{/if}
-
-	{#if confirmRemove}
-		<div class="dialog-back" role="presentation">
-			<div
-				class="dialog"
-				role="dialog"
-				aria-modal="true"
-				aria-labelledby="rm-h"
-				use:modal={() => (confirmRemove = false)}
-			>
-				<h3 id="rm-h">Remove {info.title}?</h3>
-				<p>
-					This permanently deletes {plural(info.readings.length, 'reading', 'readings')} with their activity,
-					your rating, notes,
-					{plural(copies.length, 'copy', 'copies')} and {plural(info.tags.length, 'tag', 'tags')}.
-					This can't be undone.
-				</p>
-				<div class="row-end">
-					<button class="btn" type="button" onclick={() => (confirmRemove = false)}>Cancel</button>
-					<button class="btn danger" type="button" onclick={remove}>Remove</button>
 				</div>
 			</div>
 		</div>
@@ -684,6 +676,14 @@
 		align-items: center;
 		gap: 12px;
 		padding: 16px 12px 4px 20px;
+	}
+	.libline {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 8px;
+		margin-top: 10px;
+		font-size: 14px;
 	}
 	.menu-wrap {
 		position: relative;
@@ -726,9 +726,6 @@
 	.menu button:active {
 		background: var(--bg);
 		opacity: 1;
-	}
-	.menu .danger {
-		color: var(--danger);
 	}
 	.head {
 		display: grid;

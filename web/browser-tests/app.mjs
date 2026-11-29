@@ -9,7 +9,7 @@ export async function run() {
 	const server = await startServer();
 	const token = server.seedReader();
 	const b = await openBrowser();
-	const { page, until, click, type, text } = b;
+	const { page, until, gone, click, type, text } = b;
 	const { step, skip, done } = steps('App');
 	const go = async (path, waitFor) => {
 		await page.goto(server.base + path);
@@ -41,7 +41,7 @@ export async function run() {
 
 		await step('Reading: pause, then Undo', async () => {
 			await click('button[aria-label="Pause Middlemarch"]');
-			await until('Paused Middlemarch');
+			await until('Shelved Middlemarch');
 			await click('.toast button', 'Undo');
 			await page.waitForSelector('button[aria-label="Pause Middlemarch"]', { timeout: 3000 });
 		});
@@ -136,21 +136,60 @@ export async function run() {
 		});
 
 		await step('Book page: Escape closes the remove dialog and nothing is removed', async () => {
-			await click('button[aria-label="More actions"]');
-			await click('[role=menuitem]', 'Remove from library');
-			await until("This can't be undone.");
+			// Out of its only library, from the libraries picker under the title.
+			await click('.lp .trigger');
+			await click('.lp .opt', 'Personal Library');
+			await until('Remove this book from your catalog?');
 			await page.keyboard.press('Escape');
-			await b.gone("This can't be undone.");
+			await b.gone('Remove this book from your catalog?');
 		});
 
 		await step('Book page: removing returns to the catalog with a toast', async () => {
-			await click('button[aria-label="More actions"]');
-			await click('[role=menuitem]', 'Remove from library');
-			await click('.dialog button', 'Remove');
-			await until('Removed Piranesi from your library');
+			await click('.lp .trigger');
+			await click('.lp .opt', 'Personal Library');
+			await page.click('.dialog .btn.danger');
+			await until('Removed Piranesi from Personal Library');
 			// The toast shows as the navigation starts; give it a moment to land.
 			for (let i = 0; i < 30 && new URL(page.url()).pathname !== '/catalog'; i++) await sleep(100);
 			if (new URL(page.url()).pathname !== '/catalog') throw new Error(page.url());
+		});
+
+		await step('Libraries: make one, put a book in it too, leave it; the book stays', async () => {
+			await go('/catalog/libraries', 'Personal Library');
+			await type('form input', 'Office');
+			await click('button', 'Create library');
+			await until('Created Office');
+			const [office] = server.sql("SELECT id FROM libraries WHERE name = 'Office'");
+			const [book] = server.sql(
+				"SELECT b.id FROM books b JOIN works w ON w.id = b.work_id WHERE w.title = 'Station Eleven'"
+			);
+			await go(`/catalog/${book.id}`, 'Station Eleven');
+			await click('.lp .trigger');
+			await click('.lp .opt', 'Office');
+			await until('Added Station Eleven to Office');
+			// Synced: the server has it in Office too.
+			for (let i = 0; ; i++) {
+				const [held] = server.sql(
+					'SELECT COUNT(*) AS n FROM holdings h JOIN books b ON b.work_id = h.work_id WHERE b.id = ? AND h.library_id = ? AND h.deleted = 0',
+					book.id,
+					office.id
+				);
+				if (held.n === 1) break;
+				if (i > 50) throw new Error('never reached the server');
+				await sleep(100);
+			}
+			// Leaving, copying no books: Station Eleven is in the Personal
+			// Library too, so it stays.
+			await go(`/catalog/libraries/${office.id}`, 'Leave library…');
+			await click('button', 'Leave library…');
+			await page.click('.dialog input[name=copy][value=false]');
+			await until('No book will be lost from your catalog');
+			await page.click('.dialog .btn.danger');
+			await until('Left Office');
+			const left = server.sql("SELECT COUNT(*) AS n FROM libraries WHERE name = 'Office'");
+			if (left[0].n !== 0) throw new Error('Office still there');
+			await go(`/catalog/${book.id}`, 'Station Eleven');
+			await gone('Office');
 		});
 
 		await step('Add: enter a book by hand (private), then find it in the catalog', async () => {
@@ -162,7 +201,7 @@ export async function run() {
 			await click('button', 'Continue');
 			await sleep(600);
 			if ((await text()).includes('Is it one of these?')) await click('button', 'No, add my book');
-			await until('(private to you)');
+			await until('to Personal Library, at the top of your shelved books');
 			await go('/catalog', 'books');
 			await until('Browser Test Zine');
 		});
@@ -177,16 +216,17 @@ export async function run() {
 				await until('I own a copy');
 				await click('.toggle input[type=checkbox]');
 				await click('button', 'Add to my list');
-				await until('to the top of your inactive books', 20_000);
+				await until('to the top of your shelved books', 20_000);
 			});
 		else skip('Add: search Open Library', 'set MAU_BROWSER_NETWORK=1');
 
-		await step('Publishing: publish finished books; the public profile lists them', async () => {
+		await step('Publishing: publish read books; the public profile lists them', async () => {
 			await go('/settings/publishing', 'Publish something');
 			await click('button', 'Publish something');
+			await page.select('select', 'finished');
 			await click('button', 'Publish');
 			await until('No ratings or notes');
-			await go('/u/rri', 'Finished');
+			await go('/u/rri', 'Read');
 			await until('A Wizard of Earthsea');
 		});
 
@@ -263,6 +303,7 @@ export async function run() {
 			['/', 'Home · mau'],
 			['/reading', 'Reading · mau'],
 			['/catalog', 'Catalog · mau'],
+			['/catalog/libraries', 'Libraries · mau'],
 			['/add', 'Add a book · mau'],
 			['/settings', 'Settings · mau'],
 			['/settings/account', 'Account · mau'],
@@ -308,7 +349,7 @@ export async function run() {
 					[390, 844]
 				]) {
 					await page.setViewport({ width: w, height: h });
-					for (const [path] of pages.slice(0, 7)) {
+					for (const [path] of pages.slice(0, 8)) {
 						// Rendered, not just a fixed wait: a busy machine is slower.
 						await page.goto(server.base + path, { waitUntil: 'networkidle0' });
 						await page.waitForSelector('main h1');

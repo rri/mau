@@ -2,6 +2,7 @@
 import type { BookRow } from "./BookRow.ts";
 import type { CopyRow } from "./CopyRow.ts";
 import type { EventRow } from "./EventRow.ts";
+import type { LibraryRow } from "./LibraryRow.ts";
 import type { ReadingRow } from "./ReadingRow.ts";
 import type { TagRow } from "./TagRow.ts";
 import type { WorkRow } from "./WorkRow.ts";
@@ -10,4 +11,9 @@ export type Changes = {
 /**
  * The change number to send as `since` next time.
  */
-seq: number, books: Array<BookRow>, tags: Array<TagRow>, copies: Array<CopyRow>, readings: Array<ReadingRow>, events: Array<EventRow>, works: Array<WorkRow>, };
+seq: number, books: Array<BookRow>, tags: Array<TagRow>, copies: Array<CopyRow>, readings: Array<ReadingRow>, events: Array<EventRow>, works: Array<WorkRow>, 
+/**
+ * The reader's libraries, all of them every time (there are few):
+ * whatever names a library missing here is no longer theirs.
+ */
+libraries: Array<LibraryRow>, };

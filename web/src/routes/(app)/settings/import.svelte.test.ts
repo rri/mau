@@ -133,6 +133,8 @@ describe('Import', () => {
 			'A. Author · read 2026-10-20 · #sf #classic'
 		);
 		const go = () => screen.getByRole('button', { name: /^Import \d+ books?$/ });
+		// The books go into a library: the default unless another is chosen.
+		expect(screen.getByLabelText('Into the library')).toHaveDisplayValue('Personal Library');
 		expect(go()).toHaveTextContent('Import 3 books');
 
 		await userEvent.click(screen.getByRole('button', { name: 'Check match 1' }));
@@ -159,7 +161,9 @@ describe('Import', () => {
 			choices: [
 				{ index: 1, action: 'match', candidate: 1 },
 				{ index: 2, action: 'skip', candidate: null }
-			]
+			],
+			// Into the default library, as the field starts.
+			library_id: 'lib-personal'
 		});
 		expect(
 			await screen.findByText(/Imported 2\s+books, skipped 2/, {}, { timeout: 3000 })

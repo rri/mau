@@ -162,6 +162,10 @@ pub fn router(state: AppState) -> Router {
         .route("/catalog/thumb", get(crate::covers::thumb))
         .route("/catalog/works/{id}", get(crate::catalog::work))
         .route("/catalog/works/{id}/suggest", post(crate::catalog::suggest))
+        // Libraries: making, renaming, the default, leaving
+        .route("/libraries", post(crate::libraries::create))
+        .route("/libraries/{id}", patch(crate::libraries::update))
+        .route("/libraries/{id}/leave", post(crate::libraries::leave))
         // Publishing, import, export
         .route(
             "/publications",

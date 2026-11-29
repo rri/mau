@@ -785,7 +785,7 @@ pub async fn unhold(
 }
 
 /// Takes an item out of its reader's catalog with all of its history.
-async fn remove_item(conn: &mut SqliteConnection, book_id: &str, seq: i64) -> sqlx::Result<()> {
+pub async fn remove_item(conn: &mut SqliteConnection, book_id: &str, seq: i64) -> sqlx::Result<()> {
     for sql in [
         "UPDATE readings SET deleted = 1, seq = ?1 WHERE book_id = ?2",
         "UPDATE book_tags SET present = 0, seq = ?1 WHERE book_id = ?2",
@@ -1929,6 +1929,9 @@ pub struct Changes {
     pub readings: Vec<ReadingRow>,
     pub events: Vec<EventRow>,
     pub works: Vec<WorkRow>,
+    /// The reader's libraries, all of them every time (there are few):
+    /// whatever names a library missing here is no longer theirs.
+    pub libraries: Vec<crate::libraries::LibraryRow>,
 }
 
 type BookTuple = (
@@ -1993,6 +1996,7 @@ pub async fn pull(conn: &mut SqliteConnection, user_id: &str, since: i64) -> Api
     }
     let work_ids: Vec<String> = work_ids.into_iter().collect();
     changes.works = load_works(conn, &work_ids, Viewer::Reader(user_id)).await?;
+    changes.libraries = crate::libraries::list_for(conn, user_id).await?;
     Ok(changes)
 }
 
@@ -2193,6 +2197,7 @@ async fn rows(conn: &mut SqliteConnection, user_id: &str, scope: Scope<'_>) -> A
             )
             .collect(),
         works: Vec::new(),
+        libraries: Vec::new(),
     })
 }
 
@@ -2521,6 +2526,7 @@ pub async fn download(
         .into_iter()
         .collect();
     changes.works = load_works(&mut tx, &work_ids, Viewer::Reader(user_id)).await?;
+    changes.libraries = crate::libraries::list_for(&mut tx, user_id).await?;
     let books_total: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM books WHERE user_id = ? AND deleted = 0")
             .bind(user_id)

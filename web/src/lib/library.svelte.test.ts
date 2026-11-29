@@ -16,6 +16,7 @@ const changes = (over: object = {}) => ({
 	readings: [],
 	events: [],
 	works: [],
+	libraries: [],
 	...over
 });
 const W = work({ id: 'a', title: 'Alpha', author: 'A' });

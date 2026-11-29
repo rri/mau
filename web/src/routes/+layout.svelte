@@ -16,10 +16,12 @@
 	const title = $derived.by(() => {
 		const id = page.url.pathname.startsWith('/catalog/') ? page.params.id : undefined;
 		const b = id ? library.view.books.get(id) : undefined;
+		const lib = page.params.library ? library.view.libraries.get(page.params.library) : undefined;
 		return pageTitle(page.url.pathname, {
 			signedIn: !!auth.me,
 			status: page.status,
-			book: b && !b.deleted ? bookInfo(library.view, b).title : null
+			book: b && !b.deleted ? bookInfo(library.view, b).title : null,
+			library: lib?.name ?? null
 		});
 	});
 </script>

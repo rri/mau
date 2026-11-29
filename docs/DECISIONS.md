@@ -1708,3 +1708,223 @@ reader still sees one item.
   names, which is the default), nor offered a way to choose one (phase 2);
   leaving a co-owned library, and removing a book from one without
   deleting a co-owner's history of it (phase 3).
+
+## The interface knows about libraries (2026-11-29)
+
+Phase 2 of co-owned libraries. The user's calls: show libraries even with
+just one; leaving belongs in this phase; the Libraries entry is a header
+button in the Catalog; books are always added to libraries and taken out
+of libraries, never added to or removed from the catalog; publishing a
+library waits.
+
+- **Catalog › Libraries** lists them (name, Default, book count, who a
+  shared one is shared with) and makes new ones; a library's page renames
+  it (for every owner), makes it the default, lists its owners, and leaves
+  it. There's no Delete anywhere.
+- **Leaving** asks where the books go (another of the reader's libraries)
+  and how: all with their copies; or without copies, all or only those the
+  reader has started, rated or noted (active, finished, paused, rated, with
+  notes: the user named active, finished, rated, noted; a paused book's
+  progress is the reader's data too, so it counts). Copies taken along are
+  made anew in the other library and gone from this one, so co-owners'
+  devices see them go. Leaving the default makes the other library the
+  default. The only library can't be left: its books would have nowhere to
+  go.
+- **A book's libraries** show under its header, always ("In Personal
+  Library"), each a link, with **Add to library…**. The ⋯ menu's **Remove
+  from library…** asks which library when there are several, and says what
+  happens: it stays (in the others, less that library's copies), or, from
+  its only library, it leaves the catalog with everything (the old Remove
+  dialog's list). Copies name their library; a new copy chooses one of
+  those holding the book.
+- **Adding** always shows a Library field, starting on the default, and
+  names the button ("Add to Household") and the toast. A book already in
+  the catalog can go into another library from the same sheet (with a copy
+  or not); a manual entry chooses its library too, and says who'll see it.
+  Import chooses one ("Into the library").
+- **The Catalog** names each book's libraries on its row (even with one),
+  has library chips once there are two, and a **Select** mode for adding
+  books to a library or taking them out in bulk (asking first when books
+  would leave the catalog). The bar stays at the top while scrolling;
+  selecting shows the list even in grid layout (tiles have no room for a
+  checkbox).
+- **Shared libraries are marked** wherever a library is named: a people
+  icon and "with Priya" (`LibraryName`), so nobody adds to one by mistake.
+  Built now; there's nothing to mark until phase 3.
+- **The default library** is also in Settings › Account ("New books go
+  to"), saved at once on the server, so every device uses it.
+- **Devices learn the libraries** with every sync and download page: the
+  whole list (names, default, owners; there are few), not changes to it. A
+  library missing from the list is gone for the reader, and so are its
+  copies on the device. Making, renaming, the default and leaving go to the
+  server directly (they need a connection, like publishing); putting books
+  in and taking them out are sync operations and work offline.
+- **Every device downloads its copy once more** (the store's version 2):
+  books saved before phase 1 don't say which libraries hold them. Unsent
+  changes stay and go after the download.
+- **Export** names each book's libraries and each copy's library (JSON and
+  CSV); importing a mau export puts its books in the library chosen then.
+- `plural` moved to `derive.ts`; the book page's local copy is gone.
+
+### Libraries: the user's first look (2026-11-29)
+
+- **Create library** (it said Make library).
+- **Choosing books says what it's for:** the Catalog's "Select" link was a
+  puzzle (what does it select, and why?), so it's a button, **Add to or
+  remove from a library**, beside the count, and the bar explains: "Tick
+  books, then choose a library to add them to or remove them from."
+- **Books about to leave the catalog are named**, not counted: the dialog
+  lists them, and offers **Remove only the other N books** besides
+  **Remove all N**, so one can keep them without hunting for which.
+- **A change that leaves the list looking the same says so:** taking books
+  out of one of their libraries changed only the small library line, so
+  the rows changed are highlighted for a moment (an outline when motion is
+  reduced) and the toast spells it out ("They are still in your catalog,
+  in other libraries.").
+- **The Libraries button is an icon:** a bookcase, unlike the book spines
+  that mark owned books, named "Libraries" for screen readers.
+- **Leaving, in the user's words:** "Before you leave, you may move your
+  books into another library. Would you like to do that?", the library,
+  then **Move all books (together with owned copies)**, **Move only the
+  books you've started, finished, or added ratings or notes to**, without
+  further descriptions. The question asks for a choice, so there's a third,
+  **Don't move any books** (the API's `none`, with no library needed; the
+  oldest library left becomes the default if this was it). With the
+  descriptions gone, the dialog still says when books would leave the
+  catalog ("N books will leave your catalog."). "Move all books, without
+  copies" is no longer offered (the API keeps `all`). The page's warning
+  became "You are the sole owner of this library, so it will be deleted
+  when you leave. This action cannot be undone."
+- **The public pages' icon is in the page** (a data URL from
+  `web/static/icon.svg`, built into the binary): it's 2 KB, but as a
+  request of its own (revalidated each time, `no-cache`) it showed a moment
+  after the rest.
+
+### Libraries: the user's second look (2026-11-29)
+
+- **The library filter is a dropdown:** a row of library chips under the
+  state chips looked like a wall of buttons. A **Libraries** dropdown beside
+  the state chips says what's chosen ("All libraries", a name, "2
+  libraries") and opens checkboxes (`MultiSelect`).
+- **Choosing books is a section, and libraries are checkboxes with a partial
+  state:** the "Add to or remove from a library" button became the heading
+  of a section on its own line below the count. Open, books get
+  checkboxes, and each library a checkbox for the chosen books: ticked if
+  all are in it, a dash if some are, empty if none (like labels in a mail
+  app). Ticking puts the rest in; unticking takes all of them out (naming
+  first the books that would leave the catalog). The section and the
+  choice stay after each change, so one can tick and untick several
+  libraries in a row.
+- **Less text:** the Libraries page's intro, the selection hint, the Add
+  sheet's instructions ("Already in your catalog, in *libraries*. Open its
+  page"), Settings' "Saved as soon as you choose" and a non-default
+  library's "New books go to your default library" went: the controls say
+  it. What stays says what can't be seen: data that would be lost, a shared
+  library renamed for everyone, who a library is shared with.
+- **The default library can't be left** (the user's call), and so never
+  deleted: only libraries other than the default can be. The server refuses
+  it ("You cannot leave your default library. Create another library and
+  make it your default first."). A reader therefore always has a library,
+  and leaving always has somewhere to copy the books (the "only library"
+  case is gone).
+- **Leaving is copying or not, in the user's words:** "To avoid losing data,
+  you may copy all your books to another library before you leave. Would
+  you like to do that?", **Copy all my books** with a dropdown of the other
+  libraries, or **Don't copy any books** with how many books would be lost
+  from the catalog. "Copy" brings every book; owned copies stay with a
+  library others still own (they're the household's), and come along from
+  a library of one's own, which goes (they'd be lost). The API's `mine`
+  isn't offered any more; it stays in the API.
+- The default library's page says "New books are added to this library by
+  default."
+- **Which way out of the default** depends on what there is: with another
+  library, "You cannot leave your default library. Make another library
+  your default first."; with none, "…Create another library and make it
+  your default first." (the user pointed out the first case needs no new
+  library). The server, which doesn't know which the reader is looking at,
+  says "…Make a different library your default first."
+
+### A calmer Catalog (2026-11-29)
+
+Asked by the user: the Catalog had grown filters and controls; streamline
+it without losing anything.
+
+- **Three rows, each with one job:** the header keeps what takes you
+  elsewhere or makes something (Libraries, **+**); the next row finds books
+  (search and **Filters**); the next arranges them (the count, Sort, and the
+  list/grid switch, moved down from the header beside Sort, where view
+  settings belong).
+- **Filters behind one button** (progressive disclosure): the state chips,
+  the Libraries dropdown, Owned only and the tags, which took up to three
+  rows of chips on every visit, open in a panel with small group labels.
+  The button counts the filters in use; the panel starts shut and closing
+  it keeps the filters.
+- **What's filtered stays visible:** each filter in use is a soft chip
+  under the search with × to remove just it ("Active, Inactive",
+  "#classics", "Office", "Owned"), and **Clear filters**. So shutting the
+  panel never hides why the list is shorter.
+- **Fewer heavy controls:** "Owned?" became **Owned only** (a statement, not
+  a question); on phones the count, sort menu and switch keep one row (the
+  word "Sort" is for screen readers there: the menu shows what it sorts by).
+- Everything the page did, it still does: state, library, ownership and tag
+  filters, search, the four sorts, both layouts, Libraries, Add, and
+  choosing books for libraries.
+
+### One way to change a book's libraries, like labels in a mail app (2026-11-29)
+
+- **The same picker everywhere** (`LibraryPicker`): a dropdown of the
+  reader's libraries with a checkbox each, showing all / some (a dash) /
+  none of the books it's for, applying at once, naming first any book that
+  would leave the catalog. The book page uses it for its one book; the
+  Catalog for the chosen books.
+- **The book page's "Remove from library…" and "Add to library…" are gone**
+  (the user's call): "remove from library" didn't say which library, and
+  the add link did nothing once the book was in every library (a disabled
+  link with nothing to say why). The "In …" line is now the picker,
+  labelled with the book's libraries.
+- **The Catalog chooses books the way a mail app does** (the user's call):
+  a checkbox on every book, always; one at the head of the list for all or
+  none (a dash when some are chosen); choosing any enables the Libraries
+  picker beside the count, which reads "N chosen". The collapsible section
+  went. In the grid the checkbox sits on the cover's bottom corner (the top
+  ones carry the state and owned badges). A new search or filter clears
+  the choice, so no hidden book is changed by mistake.
+- **"File in…"** (the user's word) names the picker on both pages: it says
+  what it does. On the book page it no longer spells out the book's
+  libraries; they show, ticked, when it opens, as in the Catalog (its
+  accessible name still says which).
+- **Finished is a word in the grid:** a "Read" label on the cover's corner
+  instead of a tick, now that ticks mean "chosen".
+- **Removing books from the catalog asks plainly** (the user's wording):
+  "Remove this book from your catalog?" / "Remove books from your
+  catalog?", "Removing this book from all libraries permanently deletes its
+  readings, rating, notes, copies and tags. Proceed?" (their readings,
+  ratings… for several), the books listed, **Cancel** and **Remove**. When
+  only some of the chosen books would leave the catalog, the list names
+  those, and **Skip these** (**Skip this book**) takes the others out of the
+  library and leaves them be.
+
+### Reading states renamed; Shelved and libraries published (2026-11-29)
+
+- **Currently Reading, Shelved, Read** (the user's names) replace Active,
+  Inactive and Finished everywhere a reader sees them: chips, pills, list
+  rows, toasts ("Shelved *title*" on pausing), the export's State column,
+  and public pages. The public pages' "Paused" and "Not started" both
+  become "Shelved", as in the app. Internally the states keep their names.
+- **Two more things to publish:** Shelved, and a library (titled with its
+  name; only one's own; leaving it unpublishes it, so a library someone
+  has left never stays public under their name). Publishing a library was
+  planned for later; the new menu needed it now. Each tag and each library
+  once, by a widened unique index (the kind check widened too, so the
+  table is rebuilt in migration 14). The whole catalog's public title is
+  now "Catalog", not "Library", which now names libraries.
+- **The publishing menu greys out** what's already published (and a kind
+  whose libraries or tags all are), in the user's order: Currently
+  Reading, Shelved, Read, Whole catalog, A library…, A tag…. The note
+  "Ratings and notes show on each book's own page" went (the user's call).
+- **List checkboxes line up** with the one for all at the head (20px in).
+- **The Libraries icon is a library building** (pediment, three columns,
+  steps), replacing the busy bookcase: clean at 18px, and unlike the shelf
+  ("owned") and the books (Catalog). **Leaving an empty library** just asks,
+  with Cancel and Leave library: there's nothing to copy. **"Entire
+  catalog"** replaces "Whole catalog" in the publishing menu.

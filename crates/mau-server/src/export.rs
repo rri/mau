@@ -58,6 +58,10 @@ pub struct Book {
     pub notes: String,
     pub tags: Vec<String>,
     pub added_at: i64,
+    /// The libraries holding it, by name (an import puts the books in the
+    /// library chosen then).
+    #[serde(default)]
+    pub libraries: Vec<String>,
     pub copies: Vec<Copy>,
     pub readings: Vec<Reading>,
 }
@@ -76,6 +80,9 @@ pub struct Copy {
     pub format: String,
     pub location: String,
     pub edition_isbn13: Option<String>,
+    /// The library it belongs to, by name.
+    #[serde(default)]
+    pub library: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +112,11 @@ pub async fn build(state: &AppState, user: &crate::auth::User) -> ApiResult<Expo
     let mut conn = state.db.acquire().await?;
     let c: Changes = library::pull(&mut conn, &user.id, 0).await?;
     let works: HashMap<_, _> = c.works.iter().map(|w| (w.id.clone(), w)).collect();
+    let library_names: HashMap<String, String> = c
+        .libraries
+        .iter()
+        .map(|l| (l.id.clone(), l.name.clone()))
+        .collect();
     let sources: HashMap<String, (String, String)> = sqlx::query_as(
         "SELECT w.id, w.source, w.source_id FROM works w
          WHERE w.source_id IS NOT NULL AND w.id IN (SELECT work_id FROM books WHERE user_id = ?)",
@@ -159,11 +171,17 @@ pub async fn build(state: &AppState, user: &crate::auth::User) -> ApiResult<Expo
                 .map(|t| t.tag.clone())
                 .collect(),
             added_at: b.added_at,
+            libraries: b
+                .library_ids
+                .iter()
+                .filter_map(|l| library_names.get(l).cloned())
+                .collect(),
             copies: c
                 .copies
                 .iter()
                 .filter(|x| x.book_id == b.id && !x.deleted)
                 .map(|x| Copy {
+                    library: library_names.get(&x.library_id).cloned(),
                     format: x.format.clone(),
                     location: x.location.clone(),
                     edition_isbn13: x
@@ -254,6 +272,7 @@ pub async fn csv(State(state): State<AppState>, Authed(s): Authed) -> ApiResult<
         "Tags",
         "Owned",
         "Copies",
+        "Libraries",
         "ISBN",
         "Notes",
     ];
@@ -269,9 +288,9 @@ pub async fn csv(State(state): State<AppState>, Authed(s): Authed) -> ApiResult<
         });
         let r = b.readings.last();
         let state = match r {
-            Some(r) if r.finished_on.is_some() => "Finished",
-            _ if b.active => "Active",
-            _ => "Inactive",
+            Some(r) if r.finished_on.is_some() => "Read",
+            _ if b.active => "Currently Reading",
+            _ => "Shelved",
         };
         let finished = r
             .and_then(|r| r.finished_on.clone())
@@ -320,6 +339,7 @@ pub async fn csv(State(state): State<AppState>, Authed(s): Authed) -> ApiResult<
                 "Yes".into()
             },
             copies.join("; "),
+            b.libraries.join("; "),
             b.editions
                 .iter()
                 .find_map(|e| e.isbn13.clone())

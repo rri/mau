@@ -24,6 +24,8 @@
 	import Breadcrumbs from '#lib/components/Breadcrumbs.svelte';
 	import KeyTip from '#lib/components/KeyTip.svelte';
 	import { origin } from '#lib/origin.svelte.ts';
+	import { defaultLibrary, librariesOf } from '#lib/libraries.ts';
+	import LibraryName from '#lib/components/LibraryName.svelte';
 
 	const FORMATS = ['Hardcover', 'Paperback', 'Ebook', 'Audiobook'];
 	const ROLES = [
@@ -99,6 +101,17 @@
 	let tags = $state<string[]>([]);
 	let adding = $state(false);
 	let sheetError = $state('');
+	/** The library a book goes into (the default to start). */
+	let libraryId = $state('');
+	const libraries = $derived(librariesOf(library.view));
+	const libName = (id: string) => library.view.libraries.get(id)?.name ?? 'your library';
+	/** For a book already in the catalog: the libraries holding it. */
+	const holding = $derived(
+		sheet?.bookId ? (library.view.books.get(sheet.bookId)?.library_ids ?? []) : []
+	);
+	function resetLibrary() {
+		libraryId = defaultLibrary(library.view)?.id ?? '';
+	}
 	const allTags = $derived([...new Set(liveBooks(library.view).flatMap((b) => b.tags))]);
 
 	// Editions are chosen by their position in the list: providers sometimes
@@ -131,6 +144,7 @@
 		tags = [];
 		location = '';
 		sheetError = '';
+		resetLibrary();
 		format = candidate.editions.find((e) => e.isbn13 === isbn)?.binding ?? 'Paperback';
 		try {
 			const list = await get<CandidateEdition[]>(
@@ -164,6 +178,7 @@
 			owned = false;
 			tags = [];
 			sheetError = '';
+			resetLibrary();
 		} catch (e) {
 			toasts.show((e as Error).message);
 		}
@@ -191,32 +206,43 @@
 				null;
 			const ops: OpKind[] = [];
 			let bookId = sheet.bookId;
+			const into = libraryId || undefined;
+			// Read before committing: afterwards the library holds it.
+			const wasHeld = holding.includes(libraryId);
 			if (!bookId) {
 				bookId = uuidv7();
 				ops.push({
 					type: 'book.create',
 					id: bookId,
+					...(into ? { library_id: into } : {}),
 					work_id: work.id,
 					rank: topOfInactive(),
 					added_at: Date.now()
 				});
 				for (const t of tags) ops.push({ type: 'tag.set', book_id: bookId, tag: t, present: true });
+			} else if (into && !holding.includes(into)) {
+				// Already in the catalog: now in this library too.
+				ops.push({ type: 'library.add', book_id: bookId, library_id: into });
 			}
-			if (owned || sheet.bookId)
+			if (owned)
 				ops.push({
 					type: 'copy.create',
 					id: uuidv7(),
 					book_id: bookId,
+					...(into ? { library_id: into } : {}),
 					format,
 					location: location.trim(),
 					edition_id: editionId
 				});
 			library.commit(ops);
 			const id = bookId;
+			const where = libName(libraryId);
 			toasts.show(
-				sheet.bookId
-					? `Added another copy of ${work.title}`
-					: `Added ${work.title} to the top of your inactive books${owned ? ', with a copy' : ''}`,
+				!sheet.bookId
+					? `Added ${work.title} to ${where}, at the top of your shelved books${owned ? ', with a copy' : ''}`
+					: !wasHeld
+						? `Added ${work.title} to ${where}${owned ? ', with a copy' : ''}`
+						: `Added another copy of ${work.title} to ${where}`,
 				{ label: 'View', run: () => goto(`/catalog/${id}`) }
 			);
 			sheet = null;
@@ -244,6 +270,7 @@
 
 	function openManual() {
 		mode = 'manual';
+		resetLibrary();
 		mTitle = q.trim() && !looksLikeIsbn(q) ? q.trim() : '';
 		mIsbn = looksLikeIsbn(q) ? q.trim() : '';
 		mSimilar = null;
@@ -300,6 +327,7 @@
 					type: 'work.create',
 					work: {
 						id: workId,
+						...(libraryId ? { library_id: libraryId } : {}),
 						title,
 						first_year: year,
 						people,
@@ -318,6 +346,7 @@
 				{
 					type: 'book.create',
 					id: bookId,
+					...(libraryId ? { library_id: libraryId } : {}),
 					work_id: workId,
 					rank: topOfInactive(),
 					added_at: Date.now()
@@ -325,7 +354,7 @@
 			];
 			if (cover) ops.push({ type: 'book.set', id: bookId, fields: { cover_override: cover } });
 			library.commit(ops);
-			toasts.show(`Added ${title} (private to you) to the top of your inactive books`, {
+			toasts.show(`Added ${title} to ${libName(libraryId)}, at the top of your shelved books`, {
 				label: 'View',
 				run: () => goto(`/catalog/${bookId}`)
 			});
@@ -489,8 +518,17 @@
 				</div>
 			</div>
 		</details>
+		<label class="field"
+			>Library<select bind:value={libraryId}>
+				{#each libraries as l (l.id)}<option value={l.id}
+						>{l.name}{l.owners.length > 1 ? ' (shared)' : ''}</option
+					>{/each}
+			</select></label
+		>
 		<p class="private">
-			Only you will see this book unless you suggest it for the shared catalog later.
+			{(library.view.libraries.get(libraryId)?.owners.length ?? 1) > 1
+				? `Only the owners of ${libName(libraryId)} will see this entry`
+				: 'Only you will see this entry'}, unless you suggest it for the shared catalog later.
 		</p>
 		{#if mSimilar?.length}
 			<div class="similar">
@@ -560,10 +598,22 @@
 			</div>
 			{#if sheet.bookId}
 				<p class="help">
-					This book is already in your catalog. Add another copy, or <a
-						class="link"
-						href="/catalog/{sheet.bookId}">open its page</a
-					>.
+					Already in your catalog, in {holding.map(libName).join(' and ') || 'your library'}.
+					<a class="link" href="/catalog/{sheet.bookId}">Open its page</a>
+				</p>
+			{/if}
+			<label class="field"
+				>Library<select bind:value={libraryId}>
+					{#each libraries as l (l.id)}<option value={l.id}
+							>{l.name}{l.owners.length > 1 ? ' (shared)' : ''}{holding.includes(l.id)
+								? ' (has it)'
+								: ''}</option
+						>{/each}
+				</select></label
+			>
+			{#if (library.view.libraries.get(libraryId)?.owners.length ?? 0) > 1}
+				<p class="help shared-note">
+					<LibraryName library={library.view.libraries.get(libraryId)!} />
 				</p>
 			{/if}
 			<label class="field"
@@ -576,12 +626,10 @@
 						>{/each}
 				</select></label
 			>
-			{#if !sheet.bookId}
-				<label class="toggle"
-					><span>I own a copy</span><input type="checkbox" bind:checked={owned} /></label
-				>
-			{/if}
-			{#if owned || sheet.bookId}
+			<label class="toggle"
+				><span>I own a copy</span><input type="checkbox" bind:checked={owned} /></label
+			>
+			{#if owned}
 				<div class="two">
 					<label class="field"
 						>Format<select bind:value={format}
@@ -611,8 +659,14 @@
 			{#if sheetError}<p class="error" role="alert">{sheetError}</p>{/if}
 			<div class="row-end">
 				<button class="btn" type="button" onclick={() => (sheet = null)}>Cancel</button>
-				<button class="btn primary" type="button" onclick={confirm} disabled={adding}
-					>{sheet.bookId ? 'Add copy' : 'Add to my list'}</button
+				<button
+					class="btn primary"
+					type="button"
+					onclick={confirm}
+					disabled={adding || (!!sheet.bookId && holding.includes(libraryId) && !owned)}
+					>{sheet.bookId && holding.includes(libraryId)
+						? 'Add copy'
+						: `Add to ${libName(libraryId)}`}</button
 				>
 			</div>
 		</div>

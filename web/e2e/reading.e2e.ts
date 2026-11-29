@@ -49,7 +49,7 @@ test('taps made offline sync when the connection returns', async ({ page, contex
 	await expect(row.getByText('page 142 of 304')).toBeVisible();
 });
 
-test('pausing moves a book to the top of the inactive books', async ({ page }) => {
+test('pausing moves a book to the top of the shelved books', async ({ page }) => {
 	await page.goto('/reading');
 	await page.getByRole('button', { name: 'Pause Middlemarch' }).click();
 	const rows = page.getByRole('listitem');
@@ -65,8 +65,9 @@ test('pausing moves a book to the top of the inactive books', async ({ page }) =
 test('catalog filters and the detail page', async ({ page }) => {
 	await page.goto('/catalog');
 	await expect(page.getByText('16 books', { exact: true })).toBeVisible();
-	await page.getByRole('button', { name: 'Active', exact: true }).click();
-	await page.getByRole('button', { name: 'Inactive', exact: true }).click();
+	await page.getByRole('button', { name: 'Filters' }).click();
+	await page.getByRole('button', { name: 'Currently Reading', exact: true }).click();
+	await page.getByRole('button', { name: 'Shelved', exact: true }).click();
 	await expect(page.getByText('5 of 16 books')).toBeVisible();
 	await page.getByRole('link', { name: /Piranesi/ }).click();
 	await expect(page.getByRole('heading', { name: 'Piranesi' })).toBeVisible();

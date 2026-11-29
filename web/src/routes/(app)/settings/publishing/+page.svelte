@@ -7,6 +7,7 @@
 	import { auth } from '#lib/auth.svelte.ts';
 	import { liveBooks } from '#lib/derive.ts';
 	import { library } from '#lib/library.svelte.ts';
+	import { librariesOf } from '#lib/libraries.ts';
 	import { toasts } from '#lib/toast.svelte.ts';
 	import PageHead from '#lib/components/PageHead.svelte';
 
@@ -16,25 +17,52 @@
 	let creating = $state(false);
 	let kind = $state('finished');
 	let tag = $state('');
+	let libraryId = $state('');
 	let ratings = $state(false);
 	let notes = $state(false);
 
 	const tags = $derived(
 		[...new Set(liveBooks(library.view).flatMap((b) => b.tags))].sort((a, b) => a.localeCompare(b))
 	);
-	// A tag starts on the first tag, so what's shown is what's sent.
+	const libraries = $derived(librariesOf(library.view));
+	// What's already published can't be again: greyed out.
+	const isOut = (k: string, t?: string | null, l?: string | null) =>
+		published.some(
+			(p) => p.kind === k && (k !== 'tag' || p.tag === t) && (k !== 'library' || p.library_id === l)
+		);
+	const freeTags = $derived(tags.filter((t) => !isOut('tag', t)));
+	const freeLibraries = $derived(libraries.filter((l) => !isOut('library', null, l.id)));
+	/** What can be published, in the menu's order, and why not when not. */
+	const kinds = $derived([
+		{ value: 'active', name: 'Currently Reading', off: isOut('active') ? 'published' : '' },
+		{ value: 'shelved', name: 'Shelved', off: isOut('shelved') ? 'published' : '' },
+		{ value: 'finished', name: 'Read', off: isOut('finished') ? 'published' : '' },
+		{ value: 'catalog', name: 'Entire catalog', off: isOut('catalog') ? 'published' : '' },
+		{
+			value: 'library',
+			name: 'A library…',
+			off: freeLibraries.length ? '' : 'all published'
+		},
+		{
+			value: 'tag',
+			name: 'A tag…',
+			off: !tags.length ? 'no tags yet' : freeTags.length ? '' : 'all published'
+		}
+	]);
+	const available = $derived(kinds.filter((k) => !k.off));
+	// A tag or library starts on the first free one, so what's shown is what's sent.
 	$effect(() => {
-		if (kind === 'tag' && !tags.includes(tag)) tag = tags[0] ?? '';
+		if (kind === 'tag' && !freeTags.includes(tag)) tag = freeTags[0] ?? '';
+		if (kind === 'library' && !freeLibraries.some((l) => l.id === libraryId))
+			libraryId = freeLibraries[0]?.id ?? '';
 	});
 	const profileUrl = `${location.origin}/u/${auth.me?.username}`;
 	const label = (p: Publication) =>
-		p.kind === 'finished'
-			? 'Finished books'
-			: p.kind === 'active'
-				? 'Currently reading'
-				: p.kind === 'catalog'
-					? 'Whole catalog'
-					: `#${p.tag}`;
+		p.kind === 'tag'
+			? `#${p.tag}`
+			: p.kind === 'library'
+				? (library.view.libraries.get(p.library_id ?? '')?.name ?? 'A library')
+				: (kinds.find((k) => k.value === p.kind)?.name ?? p.kind);
 
 	const includes = (p: Publication) =>
 		p.include_ratings && p.include_notes
@@ -58,7 +86,7 @@
 
 	/** Each new item starts from the defaults: private extras off. */
 	function startCreating() {
-		kind = 'finished';
+		kind = available[0]?.value ?? 'active';
 		ratings = false;
 		notes = false;
 		error = '';
@@ -72,6 +100,7 @@
 			await post('/publications', {
 				kind,
 				tag: kind === 'tag' ? tag : null,
+				library_id: kind === 'library' ? libraryId : undefined,
 				include_ratings: ratings,
 				include_notes: notes
 			} satisfies NewPublication);
@@ -181,18 +210,28 @@
 		<form class="card" onsubmit={create}>
 			<label class="field"
 				>What to publish<select bind:value={kind}>
-					<option value="finished">Finished books</option>
-					<option value="active">Currently reading</option>
-					<option value="tag" disabled={!tags.length}
-						>{tags.length ? 'A tag…' : 'A tag… (no tags yet)'}</option
-					>
-					<option value="catalog">Whole catalog</option>
+					{#each kinds as k (k.value)}<option value={k.value} disabled={!!k.off}
+							>{k.name}{k.off ? ` (${k.off})` : ''}</option
+						>{/each}
 				</select></label
 			>
+			{#if kind === 'library'}
+				<label class="field"
+					>Library<select bind:value={libraryId}
+						>{#each libraries as l (l.id)}<option
+								value={l.id}
+								disabled={isOut('library', null, l.id)}
+								>{l.name}{isOut('library', null, l.id) ? ' (published)' : ''}</option
+							>{/each}</select
+					></label
+				>
+			{/if}
 			{#if kind === 'tag'}
 				<label class="field"
 					>Tag<select bind:value={tag}
-						>{#each tags as t (t)}<option value={t}>#{t}</option>{/each}</select
+						>{#each tags as t (t)}<option value={t} disabled={isOut('tag', t)}
+								>#{t}{isOut('tag', t) ? ' (published)' : ''}</option
+							>{/each}</select
 					></label
 				>
 			{/if}
@@ -200,15 +239,25 @@
 				><input type="checkbox" bind:checked={ratings} /> Include my ratings</label
 			>
 			<label class="check"><input type="checkbox" bind:checked={notes} /> Include my notes</label>
-			<p class="help">Ratings and notes show on each book's own page.</p>
 			<div class="row-end">
 				<button class="btn" type="button" onclick={() => (creating = false)}>Cancel</button>
-				<button class="btn primary" type="submit" disabled={kind === 'tag' && !tag}>Publish</button>
+				<button
+					class="btn primary"
+					type="submit"
+					disabled={!available.some((k) => k.value === kind) ||
+						(kind === 'tag' && !tag) ||
+						(kind === 'library' && !libraryId)}>Publish</button
+				>
 			</div>
 		</form>
 	{:else}
 		<div class="row-end">
-			<button class="btn primary" type="button" onclick={startCreating}>Publish something</button>
+			<button
+				class="btn primary"
+				type="button"
+				disabled={loaded && !available.length}
+				onclick={startCreating}>Publish something</button
+			>
 		</div>
 	{/if}
 	{#if error}<p class="error" role="alert">{error}</p>{/if}

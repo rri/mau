@@ -12,6 +12,10 @@ describe('page titles', () => {
 	it('uses the book title on a book page', () => {
 		expect(pageTitle('/catalog/b1', { signedIn: true, book: 'Piranesi' })).toBe('Piranesi · mau');
 		expect(pageTitle('/catalog/b1', { signedIn: true, book: null })).toBe('Book · mau');
+		expect(pageTitle('/catalog/libraries', { signedIn: true })).toBe('Libraries · mau');
+		expect(pageTitle('/catalog/libraries/l1', { signedIn: true, library: 'Household' })).toBe(
+			'Household · mau'
+		);
 	});
 	it('names settings and admin pages as their headings do', () => {
 		expect(pageTitle('/settings/recovery', { signedIn: true })).toBe('Recovery codes · mau');

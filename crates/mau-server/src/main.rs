@@ -22,6 +22,7 @@ mod db;
 mod error;
 mod export;
 mod importer;
+mod libraries;
 mod library;
 mod providers;
 mod public;

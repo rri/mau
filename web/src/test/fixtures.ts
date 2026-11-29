@@ -198,9 +198,29 @@ export function addBook(d: Data, b: BookSpec) {
 	return d;
 }
 
+/** A library of the reader's (`others`: co-owners' display names). */
+export function addLibrary(
+	d: Data,
+	id: string,
+	name: string,
+	{ isDefault = false, others = [] as string[] } = {}
+) {
+	d.libraries.set(id, {
+		id,
+		name,
+		default: isDefault,
+		owners: [
+			{ username: ME.username, display_name: ME.display_name, me: true },
+			...others.map((o) => ({ username: o.toLowerCase(), display_name: o, me: false }))
+		],
+		created_at: d.libraries.size
+	});
+}
+
 /** The sample library most tests use. */
 export function sampleLibrary(): Data {
 	const d = emptyData();
+	addLibrary(d, 'lib-personal', 'Personal Library', { isDefault: true });
 	addBook(d, {
 		id: 'lhod',
 		title: 'The Left Hand of Darkness',

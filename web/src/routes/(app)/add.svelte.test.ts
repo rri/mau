@@ -8,7 +8,15 @@ import { liveBooks } from '#lib/derive.ts';
 import { library } from '#lib/library.svelte.ts';
 import { origin } from '#lib/origin.svelte.ts';
 import { toasts } from '#lib/toast.svelte.ts';
-import { freezeTime, mockApi, signIn, useLibrary, work } from '../../test/fixtures.ts';
+import {
+	addLibrary,
+	freezeTime,
+	mockApi,
+	sampleLibrary,
+	signIn,
+	useLibrary,
+	work
+} from '../../test/fixtures.ts';
 
 const ISBN = '9780441478125';
 
@@ -199,7 +207,9 @@ describe('Add a book: confirm sheet', () => {
 		await userEvent.selectOptions(within(sheet).getByLabelText('Format'), 'Hardcover');
 		await userEvent.type(within(sheet).getByLabelText('Location'), 'Study');
 		await userEvent.type(within(sheet).getByRole('combobox', { name: 'Add tag' }), 'sci-fi{Enter}');
-		await userEvent.click(within(sheet).getByRole('button', { name: 'Add to my list' }));
+		// The library field starts on the default, and names the button.
+		expect(within(sheet).getByLabelText('Library')).toHaveDisplayValue('Personal Library');
+		await userEvent.click(within(sheet).getByRole('button', { name: 'Add to Personal Library' }));
 
 		const ensure = fetch.mock.calls.find(([u]) => String(u).startsWith('/api/catalog/ensure'))!;
 		expect(JSON.parse(String(ensure[1]!.body))).toEqual({
@@ -216,13 +226,13 @@ describe('Add a book: confirm sheet', () => {
 		// Top of the inactive books: before Station Eleven (rank D).
 		expect(dune.book.rank < 'D').toBe(true);
 		expect(toasts.current?.message).toBe(
-			'Added Dune to the top of your inactive books, with a copy'
+			'Added Dune to Personal Library, at the top of your shelved books, with a copy'
 		);
 		expect(toasts.current?.action?.label).toBe('View');
 		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
-	it('ADD-12 for a book already in the catalog, the sheet adds another copy', async () => {
+	it('ADD-12 for a book already in the catalog, the sheet adds a copy or another library', async () => {
 		mockApi({
 			'GET /catalog/search': {
 				isbn: null,
@@ -241,18 +251,52 @@ describe('Add a book: confirm sheet', () => {
 		await search('left hand');
 		await userEvent.click(screen.getByRole('button', { name: /Left Hand/ }));
 		const sheet = await screen.findByRole('dialog');
-		expect(sheet).toHaveTextContent(
-			'This book is already in your catalog. Add another copy, or open its page.'
-		);
-		expect(within(sheet).getByRole('link', { name: 'open its page' })).toHaveAttribute(
+		expect(sheet).toHaveTextContent('Already in your catalog, in Personal Library. Open its page');
+		expect(within(sheet).getByRole('link', { name: 'Open its page' })).toHaveAttribute(
 			'href',
 			'/catalog/lhod'
 		);
-		expect(within(sheet).queryByLabelText('I own a copy')).toBeNull();
 		expect(within(sheet).queryByRole('combobox', { name: 'Add tag' })).toBeNull();
-		await userEvent.click(within(sheet).getByRole('button', { name: 'Add copy' }));
+		// In this library already: only a copy to add.
+		const button = within(sheet).getByRole('button', { name: 'Add copy' });
+		expect(button).toBeDisabled();
+		await userEvent.click(within(sheet).getByLabelText('I own a copy'));
+		await userEvent.click(button);
 		expect([...library.view.copies.values()].filter((c) => c.book_id === 'lhod')).toHaveLength(2);
-		expect(toasts.current?.message).toBe('Added another copy of The Left Hand of Darkness');
+		expect(toasts.current?.message).toBe(
+			'Added another copy of The Left Hand of Darkness to Personal Library'
+		);
+	});
+
+	it('ADD-15 a book already in the catalog goes into another library, without a copy', async () => {
+		const d = sampleLibrary();
+		addLibrary(d, 'house', 'Household', { others: ['Priya'] });
+		useLibrary(d);
+		mockApi({
+			'GET /catalog/search': {
+				isbn: null,
+				results: [result({ book_id: 'lhod', title: 'The Left Hand of Darkness' })],
+				sources: [],
+				errors: []
+			},
+			'GET /catalog/editions': [],
+			'POST /catalog/ensure': work({
+				id: 'lhod',
+				title: 'The Left Hand of Darkness',
+				author: 'Ursula K. Le Guin'
+			})
+		});
+		render(Add);
+		await search('left hand');
+		await userEvent.click(screen.getByRole('button', { name: /Left Hand/ }));
+		const sheet = await screen.findByRole('dialog');
+		await userEvent.selectOptions(within(sheet).getByLabelText('Library'), 'house');
+		// A shared library says who with, before anything goes in.
+		expect(sheet).toHaveTextContent('Householdwith Priya');
+		await userEvent.click(within(sheet).getByRole('button', { name: 'Add to Household' }));
+		expect(library.view.books.get('lhod')!.library_ids).toEqual(['house', 'lib-personal']);
+		expect([...library.view.copies.values()].filter((c) => c.book_id === 'lhod')).toHaveLength(1);
+		expect(toasts.current?.message).toBe('Added The Left Hand of Darkness to Household');
 	});
 
 	it('ADD-13 the sheet closes with Cancel, Escape, or a tap outside it', async () => {
@@ -287,7 +331,7 @@ describe('Add a book: confirm sheet', () => {
 		render(Add);
 		await search('dune');
 		await userEvent.click(screen.getByRole('button', { name: /Dune/ }));
-		await userEvent.click(await screen.findByRole('button', { name: 'Add to my list' }));
+		await userEvent.click(await screen.findByRole('button', { name: 'Add to Personal Library' }));
 		expect(screen.getByRole('alert')).toHaveTextContent(
 			'Adding from the catalog needs a connection.'
 		);
@@ -343,7 +387,7 @@ describe('Add a book: manual entry', () => {
 		expect(zine.work!.first_year).toBe(2024);
 		expect(zine.state).toBe('inactive');
 		expect(toasts.current?.message).toBe(
-			'Added Zine (private to you) to the top of your inactive books'
+			'Added Zine to Personal Library, at the top of your shelved books'
 		);
 		expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Add a book');
 	});

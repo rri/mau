@@ -1,5 +1,5 @@
 // A book's page (spec §6): header, status, rating and notes, tags, copies,
-// activity, editing, and removal.
+// activity, editing, its libraries, and taking it out of one.
 import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/svelte';
@@ -12,6 +12,7 @@ import { toasts } from '#lib/toast.svelte.ts';
 import { at, nav } from '../../test/app-mocks.ts';
 import {
 	addBook,
+	addLibrary,
 	freezeTime,
 	mockApi,
 	sampleLibrary,
@@ -119,15 +120,15 @@ describe('Book page: status', () => {
 		useLibrary();
 		open('lhod');
 		const T = 'The Left Hand of Darkness';
-		expect(screen.getByText('Active', { selector: '.pill' })).toBeInTheDocument();
+		expect(screen.getByText('Currently Reading', { selector: '.pill' })).toBeInTheDocument();
 		expect(screen.getByText('+6 pages today')).toBeInTheDocument();
 		await slide(T);
 		expect(screen.getByText('+7 pages today')).toBeInTheDocument();
 		await userEvent.click(screen.getByRole('button', { name: `Pause ${T}` }));
-		expect(screen.getByText('Inactive', { selector: '.pill' })).toBeInTheDocument();
+		expect(screen.getByText('Shelved', { selector: '.pill' })).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: `Resume ${T}` })).toBeInTheDocument();
 		await userEvent.click(screen.getByRole('button', { name: `Finish ${T}` }));
-		expect(screen.getByText('Finished', { selector: '.pill' })).toBeInTheDocument();
+		expect(screen.getByText('Read', { selector: '.pill' })).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: 'Re-read' })).toBeInTheDocument();
 	});
 
@@ -166,8 +167,8 @@ describe('Book page: status', () => {
 	it('BOOK-14 a finished book shows its date and offers a re-read', async () => {
 		useLibrary();
 		open('pir');
-		// The pill says Finished; the status line just the date.
-		expect(screen.getAllByText('Finished', { exact: false })).toHaveLength(1);
+		// The pill says Read; the status line just the date.
+		expect(screen.getAllByText('Read', { exact: true })).toHaveLength(1);
 		expect(document.querySelector('.meta')).toHaveTextContent(/^\s*Oct 28, 2026\s*$/);
 		await userEvent.click(screen.getByRole('button', { name: 'Re-read' }));
 		expect(info('pir').state).toBe('active');
@@ -270,12 +271,12 @@ describe('Book page: readings without dates', () => {
 });
 
 describe('Book page: deleting readings', () => {
-	it('BOOK-19 deleting the only reading of a finished book makes it Inactive, after asking', async () => {
+	it('BOOK-19 deleting the only reading of a finished book makes it Shelved, after asking', async () => {
 		useLibrary();
 		open('pir');
 		await userEvent.click(screen.getByRole('button', { name: 'Delete reading' }));
 		const dialog = screen.getByRole('dialog', { name: 'Delete reading 1?' });
-		expect(dialog).toHaveTextContent('the book is Inactive again');
+		expect(dialog).toHaveTextContent('the book is Shelved again');
 		await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 		expect(info('pir').readings).toHaveLength(1);
 		await userEvent.click(screen.getByRole('button', { name: 'Delete reading' }));
@@ -442,23 +443,86 @@ describe('Book page: activity and removal', () => {
 		expect(screen.getByText('No reading yet.')).toBeInTheDocument();
 	});
 
-	it('BOOK-33 removing asks first, lists what goes, then deletes and returns to the catalog', async () => {
+	it('BOOK-33 out of its only library, it asks first, naming the book, and it leaves the catalog', async () => {
 		useLibrary();
 		open('lhod');
-		await userEvent.click(screen.getByRole('button', { name: 'More actions' }));
-		await userEvent.click(screen.getByRole('menuitem', { name: 'Remove from library' }));
-		const dialog = screen.getByRole('dialog', { name: 'Remove The Left Hand of Darkness?' });
+		const picker = screen.getByRole('button', { name: 'File in… (in Personal Library)' });
+		await userEvent.click(picker);
+		await userEvent.click(screen.getByRole('checkbox', { name: /Personal Library/ }));
+		const dialog = screen.getByRole('dialog', { name: 'Remove this book from your catalog?' });
 		expect(dialog).toHaveTextContent(
-			"This permanently deletes 1 reading with their activity, your rating, notes, 1 copy and 2 tags. This can't be undone."
+			'Removing this book from all libraries permanently deletes its readings, rating, notes, copies and tags. Proceed?'
 		);
+		expect(dialog).toHaveTextContent('The Left Hand of Darkness');
 		await userEvent.keyboard('{Escape}');
 		expect(dialog).not.toBeInTheDocument();
 		expect(library.view.books.get('lhod')!.deleted).toBe(false);
-		await userEvent.click(screen.getByRole('button', { name: 'More actions' }));
-		await userEvent.click(screen.getByRole('menuitem', { name: 'Remove from library' }));
+		await userEvent.click(picker);
+		await userEvent.click(screen.getByRole('checkbox', { name: /Personal Library/ }));
 		await userEvent.click(screen.getByRole('button', { name: 'Remove' }));
 		expect(library.view.books.get('lhod')!.deleted).toBe(true);
-		expect(toasts.current?.message).toBe('Removed The Left Hand of Darkness from your library');
+		expect(toasts.current?.message).toBe('Removed The Left Hand of Darkness from Personal Library');
 		expect(nav.goto).toHaveBeenCalledWith('/catalog', { replaceState: true });
+	});
+
+	it('BOOK-34 its libraries, in a picker under the header: in two, out of one, it stays', async () => {
+		const d = sampleLibrary();
+		addLibrary(d, 'house', 'Household', { others: ['Priya'] });
+		d.books.set('lhod', { ...d.books.get('lhod')!, library_ids: ['house', 'lib-personal'] });
+		useLibrary(d);
+		open('lhod');
+		// No "Remove" in the menu any more: libraries are changed here.
+		await userEvent.click(screen.getByRole('button', { name: 'More actions' }));
+		expect(screen.queryByRole('menuitem', { name: /Remove/ })).toBeNull();
+		const picker = screen.getByRole('button', {
+			name: 'File in… (in Personal Library, Household)'
+		});
+		// The button says what it does; the libraries show when it opens.
+		expect(picker).toHaveTextContent(/^File in…$/);
+		await userEvent.click(picker);
+		const list = screen.getByRole('group', { name: 'Libraries' });
+		// A shared library says so.
+		expect(within(list).getByText('with Priya')).toBeInTheDocument();
+		await userEvent.click(within(list).getByRole('checkbox', { name: /Household/ }));
+		const b = library.view.books.get('lhod')!;
+		expect(b.deleted).toBe(false);
+		expect(b.library_ids).toEqual(['lib-personal']);
+		expect(toasts.current?.message).toBe('Removed The Left Hand of Darkness from Household');
+		expect(nav.goto).not.toHaveBeenCalledWith('/catalog', { replaceState: true });
+	});
+
+	it('BOOK-35 the picker puts the book in another library', async () => {
+		const d = sampleLibrary();
+		addLibrary(d, 'house', 'Household', { others: ['Priya'] });
+		useLibrary(d);
+		open('mm');
+		await userEvent.click(screen.getByRole('button', { name: 'File in… (in Personal Library)' }));
+		await userEvent.click(screen.getByRole('checkbox', { name: /Household/ }));
+		expect(library.view.books.get('mm')!.library_ids).toEqual(['house', 'lib-personal']);
+		expect(toasts.current?.message).toBe('Added Middlemarch to Household');
+		expect(
+			screen.getByRole('button', {
+				name: 'File in… (in Personal Library, Household)'
+			})
+		).toBeInTheDocument();
+	});
+
+	it('BOOK-23 copies name their library; a new one goes into the library chosen', async () => {
+		const d = sampleLibrary();
+		addLibrary(d, 'house', 'Household');
+		d.books.set('lhod', { ...d.books.get('lhod')!, library_ids: ['house', 'lib-personal'] });
+		useLibrary(d);
+		open('lhod');
+		expect(screen.getByText('Living room').closest('li')).toHaveTextContent(
+			'Paperback · Living room · Personal Library'
+		);
+		await userEvent.click(screen.getByRole('button', { name: '+ Add copy' }));
+		expect(screen.getByLabelText('Library')).toHaveDisplayValue('Personal Library');
+		await userEvent.selectOptions(screen.getByLabelText('Library'), 'house');
+		await userEvent.click(screen.getByRole('button', { name: 'Add copy' }));
+		const added = [...library.view.copies.values()].find(
+			(c) => c.book_id === 'lhod' && c.library_id === 'house'
+		);
+		expect(added).toBeTruthy();
 	});
 });

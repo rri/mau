@@ -1,6 +1,10 @@
 <script lang="ts">
-	// The catalog: every book on the user's list, in a list or grid.
+	// The catalog: every book in the reader's libraries, in a list or grid.
 	import { library } from '#lib/library.svelte.ts';
+	import { booksLibraries, librariesOf } from '#lib/libraries.ts';
+	import LibraryName from '#lib/components/LibraryName.svelte';
+	import MultiSelect from '#lib/components/MultiSelect.svelte';
+	import LibraryPicker from '#lib/components/LibraryPicker.svelte';
 	import { Pager } from '#lib/paging.svelte.ts';
 	import { liveBooks, matchesSearch, type BookInfo, type BookState } from '#lib/derive.ts';
 	import { getPref, setPref } from '#lib/prefs.ts';
@@ -14,9 +18,9 @@
 	const LAYOUTS = ['list', 'grid'] as const;
 	const SORTS = ['added', 'title', 'author', 'finished'] as const;
 	const STATES: { key: BookState; label: string }[] = [
-		{ key: 'active', label: 'Active' },
-		{ key: 'inactive', label: 'Inactive' },
-		{ key: 'finished', label: 'Finished' }
+		{ key: 'active', label: 'Currently Reading' },
+		{ key: 'inactive', label: 'Shelved' },
+		{ key: 'finished', label: 'Read' }
 	];
 
 	// Layout and sort are remembered on this device; filters start fresh.
@@ -26,6 +30,8 @@
 	let ownedOnly = $state(false);
 	let tags = $state<string[]>([]);
 	let q = $state('');
+	/** Libraries turned off in the filter (all on to start). */
+	let libsOff = $state<string[]>([]);
 
 	$effect(() => setPref('catalog.layout', layout));
 	$effect(() => setPref('catalog.sort', sort));
@@ -35,11 +41,12 @@
 	const pager = new Pager();
 	export const snapshot = pager.snapshot;
 	$effect(() => {
-		void [q, sort, states, ownedOnly, tags];
+		void [q, sort, states, ownedOnly, tags, libsOff];
 		pager.reset();
 	});
 
 	const all = $derived(liveBooks(library.view));
+	const libraries = $derived(librariesOf(library.view));
 	const allTags = $derived(
 		[...new Set(all.flatMap((b) => b.tags))].sort((a, b) => a.localeCompare(b))
 	);
@@ -64,6 +71,7 @@
 				states.includes(b.state) &&
 				(!ownedOnly || b.owned) &&
 				tags.every((t) => b.tags.includes(t)) &&
+				(!libsOff.length || b.book.library_ids.some((l) => !libsOff.includes(l))) &&
 				matchesSearch(b, needle)
 		);
 		const byAdded = (a: BookInfo, b: BookInfo) => b.book.added_at - a.book.added_at;
@@ -82,8 +90,43 @@
 	const drawn = $derived(shown.slice(0, pager.limit));
 
 	const filtering = $derived(
-		states.length !== 3 || ownedOnly || tags.length > 0 || q.trim() !== ''
+		states.length !== 3 || ownedOnly || tags.length > 0 || libsOff.length > 0 || q.trim() !== ''
 	);
+
+	/** The filters panel: shut to start, like the filters themselves. */
+	let filtersOpen = $state(false);
+	/** Filters in use, each removable on its own (the chips under the search). */
+	const applied = $derived.by(() => {
+		const out: { key: string; label: string; clear: () => void }[] = [];
+		if (states.length !== 3)
+			out.push({
+				key: 'states',
+				label: states.length
+					? STATES.filter((s) => states.includes(s.key))
+							.map((s) => s.label)
+							.join(', ')
+					: 'No reading state',
+				clear: () => (states = ['active', 'inactive', 'finished'])
+			});
+		if (libsOff.length)
+			out.push({
+				key: 'libs',
+				label:
+					libraries
+						.filter((l) => !libsOff.includes(l.id))
+						.map((l) => l.name)
+						.join(', ') || 'No library',
+				clear: () => (libsOff = [])
+			});
+		if (ownedOnly) out.push({ key: 'owned', label: 'Owned', clear: () => (ownedOnly = false) });
+		for (const t of tags)
+			out.push({
+				key: 'tag:' + t,
+				label: '#' + t,
+				clear: () => (tags = tags.filter((x) => x !== t))
+			});
+		return out;
+	});
 
 	function toggle<T>(list: T[], v: T): T[] {
 		return list.includes(v) ? list.filter((x) => x !== v) : [...list, v];
@@ -92,14 +135,57 @@
 		states = ['active', 'inactive', 'finished'];
 		ownedOnly = false;
 		tags = [];
+		libsOff = [];
 		q = '';
+	}
+
+	// ---- Chosen books, and which libraries they're in ----------------------
+	// A checkbox on every book, one at the head of the list for all of them
+	// (like a mail app); choosing any lets the Libraries picker change theirs.
+	let picked = $state<string[]>([]);
+	$effect(() => {
+		// A new search or filter starts afresh: nothing hidden stays chosen.
+		void [q, states, ownedOnly, tags, libsOff];
+		picked = [];
+	});
+	function pick(id: string) {
+		picked = toggle(picked, id);
+	}
+	const allState = $derived<'all' | 'some' | 'none'>(
+		!picked.length ? 'none' : shown.every((b) => picked.includes(b.book.id)) ? 'all' : 'some'
+	);
+	/** The head checkbox: chooses every book shown, or clears the choice. */
+	function pickAll(e: Event) {
+		picked = picked.length ? [] : shown.map((b) => b.book.id);
+		const el = e.currentTarget as HTMLInputElement;
+		el.checked = !!picked.length;
+		el.indeterminate = false;
+	}
+	function tri(el: HTMLInputElement, st: 'all' | 'some' | 'none') {
+		const set = (x: 'all' | 'some' | 'none') => {
+			el.checked = x === 'all';
+			el.indeterminate = x === 'some';
+		};
+		set(st);
+		return { update: set };
+	}
+
+	/** Rows just changed, highlighted for a moment so the change shows. */
+	let flashed = $state<string[]>([]);
+	let flashTimer: ReturnType<typeof setTimeout> | undefined;
+	function flash(ids: string[]) {
+		flashed = ids;
+		clearTimeout(flashTimer);
+		flashTimer = setTimeout(() => (flashed = []), 2500);
 	}
 </script>
 
 <header class="top-head">
 	<h1>Catalog</h1>
 	<div class="head-actions">
-		<LayoutToggle bind:layout />
+		<a class="icon" href="/catalog/libraries" aria-label="Libraries" title="Libraries"
+			><Icon name="library" size={18} /></a
+		>
 		<a class="icon add" href="/add" aria-label="Add a book" title="Add a book"
 			><Icon name="plus" size={18} /></a
 		>
@@ -107,53 +193,125 @@
 </header>
 
 <div class="filters">
-	<input
-		class="search"
-		type="search"
-		bind:value={q}
-		placeholder="Search title or author"
-		aria-label="Search your catalog"
-	/>
-	<div class="state-row">
-		<div class="chips" role="group" aria-label="Reading state">
-			{#each STATES as s (s.key)}
-				<button
-					class="chip"
-					type="button"
-					aria-pressed={states.includes(s.key)}
-					onclick={() => (states = toggle(states, s.key))}>{s.label}</button
-				>
-			{/each}
-		</div>
-		<label class="own"><input type="checkbox" bind:checked={ownedOnly} /> Owned?</label>
+	<div class="search-row">
+		<input
+			class="search"
+			type="search"
+			bind:value={q}
+			placeholder="Search title or author"
+			aria-label="Search your catalog"
+		/>
+		<button
+			class="filter-btn"
+			type="button"
+			aria-expanded={filtersOpen}
+			aria-controls="filter-panel"
+			aria-label={applied.length ? `Filters, ${applied.length} on` : 'Filters'}
+			onclick={() => (filtersOpen = !filtersOpen)}
+			><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
+				><path
+					d="M2.5 4h11M4.5 8h7M6.5 12h3"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.6"
+					stroke-linecap="round"
+				/></svg
+			><span>Filters</span>{#if applied.length}<span class="count">{applied.length}</span
+				>{/if}</button
+		>
 	</div>
-	{#if allTags.length}
-		<div class="chips" role="group" aria-label="Tags">
-			{#each allTags as t (t)}
-				<button
-					class="chip tag"
-					type="button"
-					aria-pressed={tags.includes(t)}
-					onclick={() => (tags = toggle(tags, t))}>{t}</button
+	{#if filtersOpen}
+		<div class="panel" id="filter-panel">
+			<div class="group">
+				<span class="group-label" id="g-state">Reading state</span>
+				<div class="chips" role="group" aria-labelledby="g-state">
+					{#each STATES as s (s.key)}
+						<button
+							class="chip"
+							type="button"
+							aria-pressed={states.includes(s.key)}
+							onclick={() => (states = toggle(states, s.key))}>{s.label}</button
+						>
+					{/each}
+				</div>
+			</div>
+			<div class="group inline">
+				{#if libraries.length > 1}
+					<MultiSelect
+						label="Libraries"
+						options={libraries.map((l) => ({ value: l.id, name: l.name }))}
+						bind:selected={
+							() => libraries.map((l) => l.id).filter((id) => !libsOff.includes(id)),
+							(on) => (libsOff = libraries.map((l) => l.id).filter((id) => !on.includes(id)))
+						}
+						all="All libraries"
+						some={(n) => `${n} libraries`}
+					>
+						{#snippet item(o)}<LibraryName
+								library={library.view.libraries.get(o.value)!}
+							/>{/snippet}
+					</MultiSelect>
+				{/if}
+				<label class="own"><input type="checkbox" bind:checked={ownedOnly} /> Owned only</label>
+			</div>
+			{#if allTags.length}
+				<div class="group">
+					<span class="group-label" id="g-tags">Tags</span>
+					<div class="chips wrap" role="group" aria-labelledby="g-tags">
+						{#each allTags as t (t)}
+							<button
+								class="chip tag"
+								type="button"
+								aria-pressed={tags.includes(t)}
+								onclick={() => (tags = toggle(tags, t))}>{t}</button
+							>
+						{/each}
+					</div>
+				</div>
+			{/if}
+		</div>
+	{/if}
+	{#if applied.length}
+		<div class="applied" role="group" aria-label="Filters in use">
+			{#each applied as a (a.key)}
+				<button class="pill-x" type="button" aria-label="Remove filter {a.label}" onclick={a.clear}
+					>{a.label}<span aria-hidden="true">×</span></button
 				>
 			{/each}
+			<button class="link" type="button" onclick={clear}>Clear filters</button>
 		</div>
 	{/if}
 	<div class="bar-row">
-		<span
-			>{filtering
-				? `${shown.length} of ${all.length} books`
-				: `${all.length} ${all.length === 1 ? 'book' : 'books'}`}</span
+		{#if shown.length}<input
+				class="pick"
+				type="checkbox"
+				aria-label={picked.length ? 'Clear the choice' : `Choose all ${shown.length}`}
+				use:tri={allState}
+				onchange={pickAll}
+			/>{/if}
+		<span class="count"
+			>{picked.length
+				? `${picked.length} chosen`
+				: filtering
+					? `${shown.length} of ${all.length} books`
+					: `${all.length} ${all.length === 1 ? 'book' : 'books'}`}</span
 		>
+		{#if shown.length}<LibraryPicker
+				ids={picked}
+				disabled={!picked.length}
+				label="File in…"
+				onchanged={flash}
+				onleft={(gone) => (picked = picked.filter((id) => !gone.includes(id)))}
+			/>{/if}
 		<span class="sort">
-			{#if filtering}<button class="link" type="button" onclick={clear}>Clear filters</button>{/if}
 			<label for="sort">Sort</label>
 			<select id="sort" bind:value={sort}>
 				<option value="added">Recently added</option>
 				<option value="title">Title</option>
 				<option value="author">Author</option>
-				<option value="finished">Recently finished</option>
+				<option value="finished">Recently read</option>
 			</select>
+			<LayoutToggle bind:layout />
 		</span>
 	</div>
 </div>
@@ -169,12 +327,19 @@
 	<p class="empty">
 		{states.length
 			? 'No books match these filters.'
-			: 'Select Active, Inactive, or Finished to see books.'}
+			: 'Select Currently Reading, Shelved, or Read to see books.'}
 	</p>
 {:else if layout === 'list'}
 	<ul class="list">
 		{#each drawn as b (b.book.id)}
-			<li>
+			<li class="row" class:flash={flashed.includes(b.book.id)}>
+				<input
+					class="pick"
+					type="checkbox"
+					aria-label="Choose {b.title}"
+					checked={picked.includes(b.book.id)}
+					onchange={() => pick(b.book.id)}
+				/>
 				<a class="item" href="/catalog/{b.book.id}">
 					<span class="cov"
 						><Cover title={b.title} author={b.authors[0] ?? ''} cover={b.cover} /></span
@@ -186,6 +351,11 @@
 							><StateText info={b} />{#each b.tags.slice(0, 2) as t (t)}<span class="tagtxt"
 									>#{t}</span
 								>{/each}</span
+						>
+						<span class="libtxt"
+							>{booksLibraries(library.view, b.book.library_ids)
+								.map((l) => l.name)
+								.join(' · ')}</span
 						>
 					</span>
 					{#if b.owned}
@@ -213,14 +383,23 @@
 {:else}
 	<ul class="grid">
 		{#each drawn as b (b.book.id)}
-			<li>
+			<li class="cell" class:flash={flashed.includes(b.book.id)}>
+				<!-- Over the cover's bottom corner (the top ones have badges). -->
+				<span class="pick-over"
+					><input
+						class="pick"
+						type="checkbox"
+						aria-label="Choose {b.title}"
+						checked={picked.includes(b.book.id)}
+						onchange={() => pick(b.book.id)}
+					/></span
+				>
 				<a class="tile" href="/catalog/{b.book.id}">
 					<span class="art">
 						<Cover title={b.title} author={b.authors[0] ?? ''} cover={b.cover} size="m" />
-						{#if b.state === 'finished'}<span class="badge tl" title="Finished"
-								><Icon name="check" size={12} /></span
+						{#if b.state === 'finished'}<span class="badge tl read" aria-hidden="true">Read</span
 							>{/if}
-						{#if b.state === 'active'}<span class="badge tl" title="Active"
+						{#if b.state === 'active'}<span class="badge tl" title="Currently Reading"
 								><span class="dot"></span></span
 							>{/if}
 						{#if b.owned}<span class="badge tr" title="Owned"><Icon name="shelf" size={12} /></span
@@ -240,8 +419,8 @@
 						>, {b.authors.join(', ')}{b.state === 'inactive'
 							? ''
 							: b.state === 'active'
-								? ', active'
-								: ', finished'}{b.owned ? ', owned' : ''}</span
+								? ', currently reading'
+								: ', read'}{b.owned ? ', owned' : ''}</span
 					>
 				</a>
 			</li>
@@ -255,7 +434,72 @@
 <style>
 	.head-actions {
 		display: flex;
+		align-items: center;
 		gap: 6px;
+	}
+	li.flash {
+		animation: flash 2.5s ease-out;
+	}
+	@keyframes flash {
+		from {
+			background: var(--acc-soft, color-mix(in srgb, var(--accent) 18%, transparent));
+		}
+		to {
+			background: transparent;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		li.flash {
+			animation: none;
+			outline: 2px solid var(--accent);
+			outline-offset: -2px;
+		}
+	}
+	.libtxt {
+		color: var(--muted);
+		font-size: 12.5px;
+	}
+	/* The checkbox lines up with the one for all at the head (20px in). */
+	li.row {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		align-items: center;
+		padding-left: 20px;
+	}
+	li.row .item {
+		padding-left: 14px;
+	}
+	.pick {
+		width: 18px;
+		height: 18px;
+		margin: 0;
+		accent-color: var(--accent);
+	}
+	.bar-row .pick {
+		margin-right: 2px;
+	}
+	.count {
+		margin-right: 4px;
+	}
+	.cell {
+		position: relative;
+	}
+	.pick-over {
+		position: absolute;
+		z-index: 1;
+		top: 0;
+		left: 0;
+		width: 100%;
+		aspect-ratio: 2 / 3;
+		pointer-events: none;
+	}
+	.pick-over .pick {
+		position: absolute;
+		left: 6px;
+		bottom: 6px;
+		pointer-events: auto;
+		box-shadow: 0 0 0 2px var(--surface);
+		border-radius: 4px;
 	}
 	.icon {
 		width: 38px;
@@ -300,11 +544,96 @@
 		border-color: var(--accent);
 		box-shadow: 0 0 0 3px var(--accent-soft);
 	}
-	.state-row {
+	.search-row {
 		display: flex;
+		gap: 8px;
+	}
+	.search-row .search {
+		flex: 1;
+		min-width: 0;
+	}
+	.filter-btn {
+		flex: none;
+		display: inline-flex;
 		align-items: center;
-		justify-content: space-between;
-		gap: 10px;
+		gap: 6px;
+		height: 40px;
+		padding: 0 12px;
+		border: 1px solid var(--line);
+		border-radius: 10px;
+		background: var(--surface);
+		color: var(--ink);
+		font: inherit;
+		font-size: 14px;
+		cursor: pointer;
+	}
+	.filter-btn[aria-expanded='true'] {
+		border-color: var(--accent);
+		color: var(--accent);
+	}
+	.filter-btn .count {
+		min-width: 18px;
+		height: 18px;
+		padding: 0 5px;
+		border-radius: 9px;
+		background: var(--accent);
+		color: var(--on-accent);
+		font-size: 12px;
+		line-height: 18px;
+		text-align: center;
+	}
+	.panel {
+		display: grid;
+		gap: 12px;
+		padding: 12px;
+		border: 1px solid var(--line);
+		border-radius: 12px;
+		background: var(--surface);
+	}
+	.group {
+		display: grid;
+		gap: 6px;
+	}
+	.group.inline {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 16px;
+	}
+	.group-label {
+		font-size: 12px;
+		font-weight: 600;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		color: var(--muted);
+	}
+	.chips.wrap {
+		flex-wrap: wrap;
+		overflow: visible;
+	}
+	.applied {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 8px;
+	}
+	.pill-x {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 3px 8px 3px 10px;
+		border: 0;
+		border-radius: 999px;
+		background: var(--accent-soft);
+		color: var(--ink);
+		font: inherit;
+		font-size: 13px;
+		cursor: pointer;
+	}
+	.pill-x span {
+		color: var(--muted);
+		font-size: 15px;
+		line-height: 1;
 	}
 	.chips {
 		display: flex;
@@ -348,8 +677,8 @@
 	}
 	.bar-row {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		justify-content: space-between;
 		gap: 8px;
 		font-size: 14px;
 		color: var(--muted);
@@ -358,6 +687,18 @@
 		display: flex;
 		gap: 8px;
 		align-items: center;
+		margin-left: auto;
+		white-space: nowrap;
+	}
+	/* Narrow: the menu says what it sorts by; "Sort" stays for screen readers. */
+	@media (max-width: 480px) {
+		.sort label {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
 	}
 	.sort select {
 		border: 1px solid var(--line);
@@ -468,6 +809,16 @@
 		right: 6px;
 		top: 6px;
 		color: var(--muted);
+	}
+	/* Finished: a word, not a tick (ticks mean "chosen"). */
+	.badge.read {
+		width: auto;
+		height: 20px;
+		padding: 0 7px;
+		border-radius: 999px;
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.02em;
 	}
 	.dot {
 		width: 8px;

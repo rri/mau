@@ -17,9 +17,12 @@ use crate::util::{new_id, now_ms, random_token};
 #[ts(export)]
 pub struct Publication {
     pub id: String,
-    /// finished, active, tag, or catalog
+    /// active (currently reading), shelved, finished (read), catalog,
+    /// library, or tag
     pub kind: String,
     pub tag: Option<String>,
+    /// A library of the reader's (kind library).
+    pub library_id: Option<String>,
     pub include_ratings: bool,
     pub include_notes: bool,
     /// The publication's own link is /s/<token>.
@@ -30,7 +33,7 @@ pub async fn list(
     State(state): State<AppState>,
     Authed(s): Authed,
 ) -> ApiResult<Json<Vec<Publication>>> {
-    let rows = sqlx::query_as("SELECT id, kind, tag, include_ratings, include_notes, token FROM publications WHERE user_id = ? ORDER BY created_at")
+    let rows = sqlx::query_as("SELECT id, kind, tag, library_id, include_ratings, include_notes, token FROM publications WHERE user_id = ? ORDER BY created_at")
         .bind(&s.user.id)
         .fetch_all(&state.db)
         .await?;
@@ -42,6 +45,10 @@ pub async fn list(
 pub struct NewPublication {
     pub kind: String,
     pub tag: Option<String>,
+    /// For kind library: one of the reader's.
+    #[serde(default)]
+    #[ts(optional)]
+    pub library_id: Option<String>,
     pub include_ratings: bool,
     pub include_notes: bool,
 }
@@ -56,7 +63,8 @@ pub async fn create(
     Authed(s): Authed,
     Json(req): Json<NewPublication>,
 ) -> ApiResult<Json<Publication>> {
-    if !["finished", "active", "tag", "catalog"].contains(&req.kind.as_str()) {
+    if !["active", "shelved", "finished", "catalog", "library", "tag"].contains(&req.kind.as_str())
+    {
         return Err(ApiError::bad_request(
             "kind",
             "Unknown kind of item to publish.",
@@ -73,19 +81,38 @@ pub async fn create(
         ),
         _ => None,
     };
+    let library_id = match req.kind.as_str() {
+        "library" => {
+            let mut conn = state.db.acquire().await?;
+            let asked = req.library_id.as_deref().unwrap_or("");
+            Some(
+                crate::library::library_for(&mut conn, &s.user.id, Some(asked))
+                    .await?
+                    .ok_or_else(|| {
+                        ApiError::bad_request(
+                            "library_id",
+                            "Choose one of your libraries to publish.",
+                        )
+                    })?,
+            )
+        }
+        _ => None,
+    };
     let publication = Publication {
         id: new_id(),
         kind: req.kind,
         tag,
+        library_id,
         include_ratings: req.include_ratings,
         include_notes: req.include_notes,
         token: link_token(),
     };
-    sqlx::query("INSERT INTO publications (id, user_id, kind, tag, include_ratings, include_notes, token, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    sqlx::query("INSERT INTO publications (id, user_id, kind, tag, library_id, include_ratings, include_notes, token, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(&publication.id)
         .bind(&s.user.id)
         .bind(&publication.kind)
         .bind(&publication.tag)
+        .bind(&publication.library_id)
         .bind(publication.include_ratings)
         .bind(publication.include_notes)
         .bind(&publication.token)
@@ -93,7 +120,7 @@ pub async fn create(
         .execute(&state.db)
         .await
         .map_err(|e| match e.as_database_error() {
-            // The unique index: one of each kind (and tag) per person.
+            // The unique index: one of each kind (tag, library) per person.
             Some(d) if d.is_unique_violation() => {
                 ApiError::conflict("exists", "That's already published.")
             }
@@ -118,7 +145,7 @@ pub async fn update(
     Json(req): Json<PublicationUpdate>,
 ) -> ApiResult<Json<Publication>> {
     let mut publication: Publication = sqlx::query_as(
-        "SELECT id, kind, tag, include_ratings, include_notes, token FROM publications WHERE id = ? AND user_id = ?",
+        "SELECT id, kind, tag, library_id, include_ratings, include_notes, token FROM publications WHERE id = ? AND user_id = ?",
     )
     .bind(&id)
     .bind(&s.user.id)

@@ -289,15 +289,24 @@ ways; underneath they're the same kind of access:
 
 ## 5. Catalog view
 
-- Every book on the user's list, including finished ones.
+- Every book in the reader's libraries, including finished ones, each once.
+- Three rows above the books, by what they're for: the header (the title,
+  the library icon (a columned building) "Libraries", **+**); the search with **Filters**; and the
+  count with Sort and the list/grid switch.
 - Layout: list or grid (cover artwork with title below), switchable.
-- Filters: state chips **Active / Inactive / Finished** (several can be
-  selected, all on by default), an **Owned?** checkbox on the same row
-  (unticked shows everything), text search on title and author, and tag chips
-  (several tags must all match). Turning off every state chip is allowed and
-  shows an empty list with a hint. "Clear filters" resets.
+- **Filters** (a button beside the search, with how many are in use) opens a
+  panel: **Reading state** chips **Currently Reading / Shelved / Read** (several
+  can be selected, all on by default); with two or more libraries, a
+  **Libraries** dropdown ("All libraries", one name, or "N libraries",
+  opening checkboxes; a shared library with its people icon and "with …"; a
+  book shows if any of its libraries is ticked); **Owned only**; and **Tags**
+  (several must all match). The panel starts shut; closing it keeps the
+  filters. Filters in use show under the search as chips, each with × to
+  remove it ("Currently Reading", "Shelved", a library's name, "Owned", "#classics"),
+  and **Clear filters**. Text search covers title and author. Turning off
+  every state chip is allowed and shows an empty list with a hint.
 - Sort: recently added (default), title (ignores leading The/A/An), author
-  (first author's surname), recently finished (unfinished books after, newest
+  (first author's surname), recently read (unfinished books after, newest
   added first).
 - Layout and sort are remembered; filters reset on each visit. A count line
   ("16 books" / "3 of 16 books").
@@ -306,20 +315,69 @@ ways; underneath they're the same kind of access:
   cover the whole library; a new search, filter, or sort starts from the top.
   Coming back from a book keeps the books drawn and the scroll position. The
   Reading view does the same.
-- List rows: cover, title, author, state ("Inactive" with pages if any
-  progress; "Finished · date" with only the latest date, or just "Finished"
-  when it isn't known), up to two tags, and a
-  shelf icon if owned.
-- Grid tiles: cover with badges (active or finished top-left, owned
+- List rows: cover, title, author, state ("Currently Reading · page X of
+  Y"; "Shelved" with pages if any progress; "Read · date" with only the
+  latest date, or just "Read" when it isn't known), up to two tags, the libraries it's in (always, even
+  with one), and a shelf icon if owned.
+- **Choosing books** (as in a mail app): a checkbox on every book (in the
+  grid, on the cover's corner) and one at the head of the list for all of
+  them (a dash when some are chosen); with any chosen, the count reads "N
+  chosen" and the **File in…** picker beside it opens the reader's
+  libraries, each ticked when all the chosen books are in it, a dash when
+  some are, empty when none are. Ticking puts those not in it in;
+  unticking takes them all out (asking first, "Remove books from your
+  catalog?", naming those that would leave the catalog, with **Skip these**
+  to leave them be). The
+  choice stays after each change; the changed rows are highlighted for a
+  moment and a toast says what happened. A new search or filter clears it.
+- Grid tiles: cover with badges (an active dot or a "Read" label top-left, owned
   top-right), progress bar if started and unfinished (its space is always
   kept so titles line up), title below.
-- **+** in the header opens Add a book.
+- **+** in the header opens Add a book; the library icon ("Libraries")
+  opens the libraries (§5a).
+
+## 5a. Libraries
+
+- Books are always added to libraries and taken out of libraries, never to
+  or from the catalog as such: a book taken out of its last library leaves
+  the catalog. Nobody deletes a library; owners leave it, and one nobody
+  owns goes by itself.
+- **Catalog › Libraries** (`/catalog/libraries`): each library: its name (a shared one with a people icon and "with *names*"),
+  **Default** on the default, and "N books"; each opens its page. **New
+  library**: a name (up to 60 characters, unique among yours ignoring case;
+  up to 20 libraries), **Create library**, which opens it.
+- **A library's page** (`/catalog/libraries/<id>`, trail Catalog ›
+  Libraries › *name*): "N books" and **Default** ("New books are added to
+  this library by default."), or **Make default**; **Name** with **Rename** ("Renaming
+  it renames it for everyone who owns it." when shared); **Owners**; **Leave
+  library**.
+- **Leaving**: never the default library ("You cannot leave your default
+  library. Make another library your default first.", or with no other
+  library, "…Create another library and make it your default first."), so a
+  reader always has one. Otherwise, alone in it: "You are the sole owner of
+  this library, so it will be deleted when you leave. This action cannot be
+  undone." The dialog: "To avoid losing data, you may copy all your books to
+  another library before you leave. Would you like to do that?", **Copy all
+  my books** with a dropdown of your other libraries (the default first), or
+  **Don't copy any books** ("N books will be lost from your catalog" or "No
+  book will be lost from your catalog"). Copying a library others still own
+  leaves its owned copies with them; from your own library they come too
+  (joining any in the other library). A book already in the other library
+  stays one book. The others keep the library; with nobody left, it goes.
+  Toast "Left *name*[: N books copied to *other*][, M gone from your
+  catalog]".
+- **The default library** is chosen on a library's page or in Settings ›
+  Account ("New books go to"), saved at once, the same on every device.
+- Making, renaming, the default and leaving need a connection ("Libraries
+  need a connection."); putting books in and taking them out work offline.
 
 ## 6. Book detail page
 
 - Header: cover, title, author, first publication year. A ⋯ menu with **Edit
   details** (title, author, cover upload; a personal override with "Reset to
-  catalog") and **Remove from library** (confirmation lists what will be
+  catalog"). Under the header, **File in…** shows and changes
+  which libraries hold it (out of its last one, after a confirmation that
+  lists what will be
   deleted; permanent).
 - Sections in order: status, rating and notes, tags, copies, reading activity.
 - Status: the same reading buttons and page edit as the Reading view; a
@@ -380,8 +438,9 @@ A list of sections, each its own page, then **Sign out**.
 - **Google Books:** the user's own API key. Saving runs one test search and
   refuses a key Google rejects; afterward only "Key ending in …1a2b" shows,
   with Replace and Remove. Never sent back to the browser; not in exports.
-- **Publishing:** finished books, currently active, a tag, or the whole
-  catalog, each at most once. Each is Private (default) or Public. Ratings
+- **Publishing:** Currently Reading, Shelved (unfinished books not being
+  read), Read, the whole catalog, one of the reader's libraries, or a tag,
+  each at most once (leaving a library unpublishes it). Each is Private (default) or Public. Ratings
   and notes optional per item; they show only on each book's own page,
   never in a gallery (§9). "Make a new link" breaks the old one. Sharing a library
   with specific people is planned as co-owned libraries.
@@ -437,17 +496,18 @@ A list of sections, each its own page, then **Sign out**.
   holds and whether or not it publishes ratings or notes. Each tile: the
   cover, a progress strip under it while the book is being read (its space
   always kept, so titles line up), the title, the authors, and where the
-  book stands: "Reading · page X of Y" (or "Reading · 42%"), "Paused", "Not
-  started", "Finished · Oct 2026" (or "Finished" without a known date).
+  book stands: "Currently Reading · page X of Y" (or "Currently Reading ·
+  42%"), "Shelved", "Read · Oct 2026" (or "Read" without a known date).
   Pages only while reading. Ratings and notes never show in a gallery.
   Each tile opens the book's page.
 - `/u/username`: display name, @username, bio, then a section per published
   item, headed with its name and "See all N" (always, linking to the
   item's page). Previews are two full rows: up to 10, or 9 on phones when
-  there are more. Currently reading follows the reader's own order. The
+  there are more. Currently Reading follows the reader's own order. The
   site footer (§10) closes the page.
 - Each published item also has its own link (`/s/token`), titled with the
-  item's name ("Finished", "Currently reading", "Library", "#tag") and the
+  item's name ("Currently Reading", "Shelved", "Read", "Catalog", a
+  library's name, "#tag") and the
   owner, with no second heading above the list. A suspended owner's pages
   show "Nothing here". Shelf titles line up at the top of each row.
 - **A book's page** (`/s/token/book`, only for the item's own books;
@@ -600,7 +660,7 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | SHELL-04 | Tab on a book or Add a book | The tab of the section the reader came from stays highlighted (Home, Reading or Catalog; Catalog when opened directly). | C |
 | SHELL-05 | Settings tab | Highlighted on every `/settings/…` page. On `/` the logo has an accent ring. | C |
 | SHELL-06 | Origin | Visiting Home, Reading or Catalog makes it the origin for later books and Add (kept per browser tab, across reloads). | C |
-| SHELL-10 | Tab title | Every page sets "*Page* · mau": Home, Reading, Catalog, Add a book, the book's title, each settings page's heading, Sign in, Invitation, New password, Set up mau, Connect an app. The landing page: "mau · your personal library and reading log". | U, C, B |
+| SHELL-10 | Tab title | Every page sets "*Page* · mau": Home, Reading, Catalog, Libraries, a library's name, Add a book, the book's title, each settings page's heading, Sign in, Invitation, New password, Set up mau, Connect an app. The landing page: "mau · your personal library and reading log". | U, C, B |
 | SHELL-11 | Unknown address | A card like sign-in: logo, "Page not found", an explanation, and **Go to Home** (signed in) or **Go to the front page**. Tab title "Page not found · mau". | C, B |
 | SHELL-12 | Other routing errors | The same card titled "Something went wrong" with the error's message. | C |
 | SHELL-20 | Toast | One at a time, bottom of the screen, `role="status"`, 10 seconds with a shrinking timer bar; an optional action (Undo, View) runs once and closes it. A new toast replaces the old one. | C (UI-01), B |
@@ -690,15 +750,29 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 
 | ID | Element | Behavior | Tests |
 |---|---|---|---|
-| CAT-01 | List | Every book, recently added first: cover, title, authors, state ("Active · page X of Y" or "Active · 42%", "Inactive" with progress if started, "Finished · date", or "Finished" when the date isn't known), up to two #tags, a shelf icon "You own a copy". | C, E |
-| CAT-02 | Filters | State chips (all on), **Owned?**, tag chips (all chosen tags must match), search; they combine. The count reads "N books" or "n of N books"; **Clear filters** appears while filtering. | C, E |
-| CAT-03 | Tag chips | Alphabetical; shown only when there are tags. | C |
+| CAT-01 | List | Every book, recently added first: cover, title, authors, state ("Currently Reading · page X of Y" or "Currently Reading · 42%", "Shelved" with progress if started, "Read · date", or "Read" when the date isn't known), up to two #tags, its libraries by name, a shelf icon "You own a copy". The header's **Libraries** link. | C, E |
+| CAT-02 | Filters | **Filters** (aria-expanded; "Filters, N on" with a count badge when some are in use) opens the panel: Reading state chips (all on), Libraries (CAT-10), **Owned only**, Tags (all chosen tags must match); with search they combine. Filters in use show under the search as removable chips ("Remove filter *x*") with **Clear filters**; closing the panel keeps them. The count reads "N books" or "n of N books". | C, E |
+| CAT-03 | Tag chips | In the panel, alphabetical; shown only when there are tags. | C |
 | CAT-04 | Search | Title or any author, ignoring case. | C, B |
-| CAT-05 | Empty results | No state chosen: "Select Active, Inactive, or Finished to see books."; otherwise "No books match these filters." | C |
-| CAT-06 | Sort | Recently added, Title (ignores The/A/An), Author (first author's surname, then title), Recently finished. Remembered on this device. | C, U |
-| CAT-07 | Grid | Cover with a finished check or active dot (top left) and an owned badge (top right); a progress strip whose space is always kept; the title. The link's accessible name adds authors, state and ownership. | C |
+| CAT-05 | Empty results | No state chosen: "Select Currently Reading, Shelved, or Read to see books."; otherwise "No books match these filters." | C |
+| CAT-06 | Sort | Recently added, Title (ignores The/A/An), Author (first author's surname, then title), Recently read. Remembered on this device. | C, U |
+| CAT-07 | Grid | Cover with a "Read" label (finished; a word, as ticks mean chosen) or an active dot (top left) and an owned badge (top right); a progress strip whose space is always kept; the title. The link's accessible name adds authors, state and ownership. | C |
 | CAT-08 | Empty catalog | "Your catalog is empty." with **Add a book**; the header + always opens Add. | C |
 | CAT-09 | Long lists | As READ-14: 60 at a time, more near the end or with **Show N more**; the count, search, filters and sort cover every book; a new search, filter or sort starts from the top. | C |
+
+### 14.6a Libraries (`/catalog/libraries`, `/catalog/libraries/<id>`)
+
+| ID | Element | Behavior | Tests |
+|---|---|---|---|
+| LIB-01 | List | Each library: name (shared: people icon, "with *names*"), **Default**, "N books", a link to its page; every sync brings the whole list. | C, A |
+| LIB-02 | New library | A name (refused: empty, over 60 characters, one of yours already, over 20 libraries); **Create library** makes it, toasts "Created *name*" and opens it. Offline: "Libraries need a connection." | C, A, B |
+| LIB-03 | A library's page | Its books, **Default** or **Make default**, **Rename** (for everyone; "Renaming it renames it for everyone who owns it." when shared), **Owners** (you marked). Someone else's: "This isn't one of your libraries." | C, A |
+| LIB-04 | The default library | "New books are added to this library by default."; **Leave library…** is disabled: "You cannot leave your default library. Make another library your default first." (with no other library: "Create another library and make it your default first."). The server refuses it too ("…Make a different library your default first."). | C, A |
+| LIB-05 | Leaving | §5a: the sole-owner warning; an empty library's dialog just **Cancel** and **Leave library** (nothing to copy); otherwise the dialog's question, **Copy all my books** with its library (disabled when not copying), **Don't copy any books** with how many would be lost. Copying sends `with_copies` from a library of one's own, `all` from a shared one; not copying, `none`. A book already there stays one; with nobody left the library goes. Toast, then the libraries. | C, A, B |
+| LIB-06 | Default library | Settings › Account's "New books go to" and a library's **Make default** set it, the same on every device; new books, manual entries and imports go there unless another library is chosen. | C, A |
+| LIB-07 | Co-owners | Someone leaving a library others own: the others keep it and its books, less the copies taken along (they see them go). | A |
+| CAT-10 | Library filter | With two or more libraries: the **Libraries** dropdown ("All libraries", a name, "N libraries"; checkboxes, shared ones marked; Escape or a click outside closes it); filtering keeps books in any library ticked; the count reads "n of N". | C |
+| CAT-11 | Choosing books | A checkbox on every book ("Choose *title*"; in the grid, on the cover's bottom corner). At the head of the list, one for all ("Choose all N" / "Clear the choice"; a dash when some are chosen), "N chosen" in place of the count, and the **File in…** picker (disabled until a book is chosen): each library ticked when all the chosen books are in it, a dash when some are, empty when none are. Ticking adds those not in it; unticking removes them all, naming first in a dialog the books that would leave the catalog: "Remove this book from your catalog?" / "Remove books from your catalog?", "Removing this book (these books) from all libraries permanently deletes its readings, rating (their readings, ratings), notes, copies and tags. Proceed?", the books listed, **Cancel**, **Skip this book** / **Skip these** (when other chosen books stay in the catalog: takes only those out), **Remove**. **Manage libraries** opens Libraries. Changed rows are highlighted for a moment (an outline with reduced motion); toasts "Added N books to *library*", "Removed N books from *library*[; M left your catalog]". A new search or filter clears the choice. | C, B |
 
 ### 14.7 Book page (`/catalog/<id>`)
 
@@ -707,24 +781,26 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | BOOK-01 | Header | Cover, title (h1), authors, "Translated/Edited/Illustrated by *name*", "First published *year*". | C |
 | BOOK-02 | Trail | *Origin* › *title*; the origin link goes back in history when the reader came straight from it (keeping its scroll and filters). | C, B |
 | BOOK-03 | Not in the catalog | "This book isn't in your catalog." with "Back to *origin*". | C |
-| BOOK-04 | Private entry | "Only you can see this entry" (or "Suggested for the shared catalog"); ⋯ › **Suggest for shared catalog** toasts that an admin will review it. | C |
-| BOOK-05 | ⋯ menu | Edit details, (Suggest), Remove from library; closes on any click outside. | C |
+| BOOK-04 | Private entry | "Only you can see this entry" ("Only the owners of its libraries can see this entry" when one is shared; or "Suggested for the shared catalog"); ⋯ › **Suggest for shared catalog** toasts that an admin will review it. | C |
+| BOOK-05 | ⋯ menu | Edit details, (Suggest); closes on any click outside. Libraries are changed with **File in…** (BOOK-35). | C |
 | BOOK-06 | Edit details | Title, "Authors, separated by commas", cover image; saved only for this reader. "You've edited these details. Reset to catalog" undoes all three. | C |
-| BOOK-10 | Status | Pill (Active, Inactive, Finished), the progress slider (a full, fixed bar once finished), "page X of Y" (or "42%") button, "+N page(s) today" (or "+N% today"); the reading buttons (READ-16), or Re-read. | C |
+| BOOK-10 | Status | Pill (Currently Reading, Shelved, Read), the progress slider (a full, fixed bar once finished), "page X of Y" (or "42%") button, "+N page(s) today" (or "+N% today"); the reading buttons (READ-16), or Re-read. | C |
 | BOOK-12 | Page editor | Current and total page with Save and Cancel. | C |
 | BOOK-13 | Start | Asks for the pages like READ-05. | C |
-| BOOK-14 | Finished | The pill says Finished; the status line only the date (nothing when it isn't known); Re-read starts a new reading at page 0 with the same total. | C, U |
+| BOOK-14 | Finished | The pill says Read; the status line only the date (nothing when it isn't known); Re-read starts a new reading at page 0 with the same total. | C, U |
 | BOOK-16 | Percent | "42%", the slider steps by 1%, history lines "30% → 40%"; percent adds days read but no pages; the calendar shades percent-only days by percent. | C |
 | BOOK-20 | Rating | Five stars (a radio group); choosing the current rating again clears it. | C, B |
 | BOOK-21 | Notes | "Private notes about this book"; saved 0.7 seconds after typing stops, then "Saved" by the heading. | C, B |
 | BOOK-22 | Tags | Chips with ×; "+ add tag" suggests existing tags (§14.12) or creates one. | C, B |
-| BOOK-23 | Copies | Heading "Copies · owned" when there are copies; each: format, location (or "No location"), edition line, ×. Without copies: "You don't own a copy…". **+ Add copy**: format, edition (the work's editions or "Unknown edition", the default), location. Removing toasts "Copy removed". | C, B |
+| BOOK-23 | Copies | Heading "Copies · owned" when there are copies; each: format, location (or "No location"), its library, edition line, ×. Without copies: "You don't own a copy…". **+ Add copy**: format, edition (the work's editions or "Unknown edition", the default), location, library (those holding the book: the default if it does, else the first). Removing toasts "Copy removed". | C, B |
 | BOOK-30 | Reading activity | "N day(s) read · N page(s) · N reading(s)" (days and pages only when some were logged), the calendar when there are reading days (one row per year with reading, plus this year while reading; shaded 1–9 / 10–24 / 25–49 / 50+; "Less … More"; hover shows the day), then each reading newest first ("Reading N" and its dates, BOOK-17; the newest open) with its days newest first ("page a → b +n", rewinds as "moved back page a → b"). | C |
 | BOOK-17 | Reading dates | A reading's heading: "Oct 1, 2026 – Oct 28, 2026", "Oct 1, 2026 – now", "Finished Oct 28, 2026" (start unknown), "Started Oct 1, 2026" (finished, date unknown), "Finished" (neither known). A finished reading with nothing logged says "No pages logged" (unfinished: "No progress yet"), left-aligned with the heading. | U, C |
 | BOOK-18 | Finish date | A finished reading whose finish date isn't known shows "Finished on [date] Save date" under its days (no later than today, nor before its start). Saving sets the date and logs the whole book read that day: to 100%, or to the last page (from the start when nothing was logged). Undo toast. | C |
-| BOOK-19 | Delete reading | Each reading has "Delete reading"; a dialog asks first ("…with N days of activity", and "the book is Inactive again" for the only reading), since there's no undo. Deleting an active book's current reading makes it inactive; a finished book whose readings are all deleted is Inactive. | C |
+| BOOK-19 | Delete reading | Each reading has "Delete reading"; a dialog asks first ("…with N days of activity", and "the book is Shelved again" for the only reading), since there's no undo. Deleting an active book's current reading makes it inactive; a finished book whose readings are all deleted is Shelved. | C |
 | BOOK-31 | No progress | "No progress yet" in a reading; "No reading yet." for a never-started book. | C |
-| BOOK-33 | Remove | A dialog "Remove *title*?" listing what's deleted (readings, rating, notes, copies, tags); Remove deletes, toasts "Removed *title* from your library", and returns to the catalog. | C, B |
+| BOOK-33 | Out of its only library | Unticking its only library in **File in…** asks "Remove this book from your catalog?": "Removing this book from all libraries permanently deletes its readings, rating, notes, copies and tags. Proceed?", the title listed, **Cancel** / **Remove**; Remove removes it, toasts "Removed *title* from *library*", and returns to the catalog; Escape or Cancel changes nothing. | C, B |
+| BOOK-34 | Out of one of several | Unticking one of its libraries takes it out of that one at once (its copies there go); it stays, and the page stays. Toast "Removed *title* from *library*". | C |
+| BOOK-35 | File in… | Under the header, always: a **File in…** button (its name adds the libraries, "in Personal Library, Household"), opening the same picker as the Catalog's (CAT-11) for this one book: ticked libraries hold it, shared ones say who with; ticking one puts it there too ("Added *title* to *library*"). | C, B |
 
 ### 14.8 Add a book (`/add`)
 
@@ -735,14 +811,15 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | ADD-03 | Bad ISBN | A mistyped check digit is caught before searching. | C, U |
 | ADD-04 | No results, errors | "No books found for "*q*"."; a failed search shows its message. | C |
 | ADD-05 | Offline | "Searching the catalog needs a connection. You can still enter a book by hand." | C |
-| ADD-10 | Sheet | Cover, title, authors · year; Edition (loading, then the provider's list; "Not sure / choose later" unless an ISBN picked one); **I own a copy** reveals Format (the edition's binding) and Location; Tags. An ISBN with one result opens it straight away. | C |
-| ADD-11 | Add | The book goes to the top of the inactive books with its tags and copy; toast "Added *title* to the top of your inactive books[, with a copy]" with View; the sheet closes, the search stays. | C, B (network) |
-| ADD-12 | Already in the catalog | "This book is already in your catalog. Add another copy, or open its page." and **Add copy**. | C |
+| ADD-10 | Sheet | Cover, title, authors · year; Edition (loading, then the provider's list; "Not sure / choose later" unless an ISBN picked one); **Library** (always; the default to start; shared ones marked, with "with …" under it); **I own a copy** reveals Format (the edition's binding) and Location; Tags. An ISBN with one result opens it straight away. | C |
+| ADD-11 | Add | **Add to *library***: the book goes into that library, at the top of the inactive books, with its tags and copy; toast "Added *title* to *library*, at the top of your inactive books[, with a copy]" with View; the sheet closes, the search stays. | C, B (network) |
+| ADD-12 | Already in the catalog | "Already in your catalog, in *libraries*." and **Open its page**. A library holding it (marked "has it"): **Add copy**, with I own a copy ticked. Another library: **Add to *library***, with a copy or not. | C |
+| ADD-15 | Another library | Choosing a library that doesn't hold the book puts it there too (one book); toast "Added *title* to *library*[, with a copy]". | C |
 | ADD-13 | Closing | Cancel, Escape, or a tap outside. | C |
 | ADD-14 | Offline add | "Adding from the catalog needs a connection." | C |
 | ADD-20 | Manual entry | Trail *origin* › Add a book › Enter a book (the middle step returns); the search carries over as the title (or the ISBN). | C, B |
 | ADD-21 | Checks | "Enter at least a title and an author."; year as a number; a valid ISBN or none. | C |
-| ADD-22 | Save | Private work, people with roles (+ Add another person, ×), first year, optional cover and edition details; to the top of the inactive books; toast "Added *title* (private to you)…". | C, B |
+| ADD-22 | Save | Private work, people with roles (+ Add another person, ×), first year, optional cover and edition details, **Library** (the default to start); "Only you will see this entry" ("Only the owners of *library*…" when shared), "unless you suggest it for the shared catalog later"; to the top of the inactive books; toast "Added *title* to *library*, at the top of your inactive books". | C, B |
 | ADD-23 | Similar titles | Once per entry, online: "Is it one of these?" with matching shared works (picking one opens its sheet) and **No, add my book**. | C, B |
 | ADD-24 | Cancel | Back to the search. | C |
 | ADD-25 | Key tip | Without the reader's own Google Books key, a tip under the search: "Get better matches with your own Google Books key." — searches use the server's shared sources until then — with **Add a key in Settings** (`/settings/google-books`). Gone once a key is added. | C |
@@ -755,7 +832,7 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | SET-01 | Index | Rows with chevrons: *display name* (@username), Password, Two-factor (On/Off), Sessions, Recovery codes ("N of 10 left"), Publishing ("N published"), Google Books (Own key/Off), Import & export, Access Tokens; admins: an Admin group (anchor `#admin`) with eight pages (Apps between Shared catalog and Audit log). | C |
 | SET-02 | Variants | Non-admins: no Admin group; **Invites** when they may invite or have pending invites. "None left" for zero codes; "Nothing published". | C |
 | SET-03 | Sign out | With unsynced changes, a dialog explains they'd be lost; otherwise (or "Sign out anyway") the session ends, this device's copy is deleted, and sign-in opens. | C, B |
-| SET-10 | Account | Trail Settings › Account; display name, bio (280 characters), username with rules, time zone (with "Use *device zone*" when they differ). | C |
+| SET-10 | Account | Trail Settings › Account; display name, bio (280 characters), username with rules, time zone (with "Use *device zone*" when they differ). **Default library**: "New books go to" (saved as soon as chosen; offline, disabled, "Changing it needs a connection."). | C |
 | SET-11 | Saving | Asks for confirmation when needed; a username change toasts that the old one stays reserved for 30 days; otherwise "Saved". | C, A |
 | SET-12 | Cancel confirmation | "Cancelled. Nothing was changed." | C |
 | SET-13 | Two-factor confirmation | The dialog also asks for an authenticator (or recovery) code. | C, A, B |
@@ -769,8 +846,8 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | SET-31 | Failures | Failed actions show their message. | C |
 | SET-32 | Recovery codes | "N of 10 codes left" with a meter; "Only N left. Generate a new set soon." at 3 or fewer; "No codes left. Generate a new set now…" at 0; recovery activity with dates or "None." | C, A |
 | SET-33 | New codes | Confirm, then the codes once with **Copy all**; **Done** waits for "I've saved them". | C, A |
-| SET-40 | Publishing | `/settings/publishing`. The intro: "Your books are private unless you publish them here. Anyone can see what you publish, at its own link and on your profile at *address*, and search engines may index it." Each item: name, Public, "Includes ratings and notes" / "Includes ratings" / "Includes notes" / "No ratings or notes" · /s/token, Copy link, Show/Hide ratings, Show/Hide notes, Make a new link, Unpublish. **Publish something**: What to publish (Finished books, Currently reading, A tag… starting on the first tag, Whole catalog), Include my ratings, Include my notes, and always under them "Ratings and notes show on each book's own page."; it starts on Finished books with both unticked each time it opens. Publishing something already published: "That's already published." | C, A, B |
-| SET-41 | No tags | "A tag… (no tags yet)" can't be chosen; "Nothing published yet." only after loading. | C |
+| SET-40 | Publishing | `/settings/publishing`. The intro: "Your books are private unless you publish them here. Anyone can see what you publish, at its own link and on your profile at *address*, and search engines may index it." Each item: name, Public, "Includes ratings and notes" / "Includes ratings" / "Includes notes" / "No ratings or notes" · /s/token, Copy link, Show/Hide ratings, Show/Hide notes, Make a new link, Unpublish. **Publish something**: What to publish, in this order: Currently Reading, Shelved, Read, Entire catalog, A library… (then **Library**, starting on the first not yet published), A tag… (then **Tag**, likewise); what's already published is greyed out, "(published)" (a kind with all its libraries or tags published: "(all published)"), and **Publish something** is disabled once everything is. Include my ratings, Include my notes. It starts on the first kind not yet published, both unticked, each time it opens. Publishing something already published: "That's already published." | C, A, B |
+| SET-41 | No tags | "A tag… (no tags yet)" can't be chosen; nor a library or tag already published; "Nothing published yet." only after loading. | C |
 | SET-42 | Publishing actions | Each confirms with a toast (Ratings/Notes shown or hidden, the new link, "Unpublished *name*"); failures show their message. | C, A |
 | SET-43 | Google Books | Explanation; a key field (Save key tests it first); then "Key ending in …abcd" with Remove and Replace…. | C, A |
 | SET-44 | Invites | Each link creates one account within 7 days and is shown once; pending invites with "Expires today/tomorrow/in N days" and Revoke; **Create invite link** when allowed. | C, A, B |
@@ -785,7 +862,7 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | ID | Element | Behavior | Tests |
 |---|---|---|---|
 | IMP-01 | Choose | Import from (six sources), File, the note that nothing changes until confirmed, **Read file** (asks for a file if none). | C |
-| IMP-02 | Review | "N books in the file", any Google refusal note, tab chips with counts (Matched, Check match, Not found, Already in catalog); rows with title, authors · summary · #tags; Import checkbox, match choice, manual-or-skip, or "Skipped"; **Import N book(s)** counts what will come in. Saving shows progress, then "Imported N books, skipped M." and Done. | C, A, B (network) |
+| IMP-02 | Review | "N books in the file", any Google refusal note, tab chips with counts (Matched, Check match, Not found, Already in catalog); **Into the library** (the default to start); rows with title, authors · summary · #tags; Import checkbox, match choice, manual-or-skip, or "Skipped"; **Import N book(s)** counts what will come in. Saving shows progress, then "Imported N books, skipped M." and Done. | C, A, B (network) |
 | IMP-03 | Corrections | Edit → Title and "Authors, separated by ;" → Search; the row stays in view on its tab. An import in progress is picked up when the page opens. | C, A |
 | IMP-04 | Other CSV | Columns mapped to fields, guessed from the headers (each field once), with a sample value; Continue starts matching ("Matching books with the catalog… n of N"). | C, A |
 | IMP-05 | Offline, export | "Importing needs a connection."; Spreadsheet (CSV) and Full export (JSON) always. | C, A |
@@ -827,6 +904,7 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | SYNC-07 | New device | Not ready (pages say "Loading your library…") until the first page of its download arrives, or the download fails; a device that synced before, or part-way through its download, shows its copy at once. | C, A |
 | SYNC-09 | Download | A new device downloads its library in pages of 200 books (active books first, then all by ID; live rows only), showing each page as it comes, with "Downloading your library · N of M books" and a progress line at the top. Changes made meanwhile wait until it's done; a reload resumes where it stopped; then it syncs from where the download started. | C, A |
 | SYNC-08 | Quiet syncs | A sync that brings nothing keeps the same view, so screens don't redraw every minute. A sync still running when the copy closes (signing out) is ignored. | C |
+| SYNC-10 | Libraries | Every sync and download page carries the reader's whole list of libraries (names, the default, owners); copies of a library no longer listed go from the device. A device's copy from before libraries (store version 1) is downloaded again once, keeping changes not yet sent. | C, A |
 
 ### 14.13 Public pages (server-rendered)
 
@@ -834,8 +912,9 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 |---|---|---|---|
 | PUB-01 | Profile `/u/name` | Display name, @username, bio, then each published item (§9) as a gallery with "See all N"; no ratings or notes. Nothing published, unknown, or suspended: "Nothing here" (404), "…or is no longer published". | A, B |
 | PUB-02 | Item `/s/token` | §9: the same gallery for every item, each tile with its status and a link to the book's page; a new link retires the old one. | A, B |
-| PUB-03 | Branding | Every public page starts with the icon and "mau" in Pinyon Script, linking to `/`; no "Shared from" line; sent `no-cache`. No axe violations in light and dark, phone and desktop. | A, B |
+| PUB-03 | Branding | Every public page starts with the icon (in the page itself, no request of its own) and "mau" in Pinyon Script, linking to `/`; no "Shared from" line; sent `no-cache`. No axe violations in light and dark, phone and desktop. | A, B |
 | PUB-04 | Book `/s/token/book` | §9: trail, cover, title, authors; Status, Rating and Notes always, saying "Not rated", "No notes" or "Not published" when there's nothing to show (notes escaped, line breaks kept). Only the item's own books. | A, B |
+| PUB-05 | Shelved and libraries | A Shelved item holds the unfinished books not being read; a library item, that library's books, titled with its name. Only one's own libraries; leaving a library unpublishes it. | A |
 
 ### 14.14 Server responsibilities with no screen
 
@@ -860,9 +939,9 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | Layer | Where | Runs with | Count (2026-11-29) |
 |---|---|---|---|
 | U: unit | `web/src/lib/*.spec.ts`, `*.svelte.test.ts` for runes modules; Rust `#[test]` | `npx vitest run`, `cargo test` | part of the counts below |
-| C: page and component | `web/src/**/*.svelte.test.ts` (jsdom, Testing Library, mock library in `web/src/test/fixtures.ts`, mock API by route) | `npx vitest run --project client` | 250 web tests in all |
-| A: API | `crates/mau-server/src/**` tests against a temporary SQLite database (`app_tests.rs`, `access_tests.rs`, and per module) | `cargo test` | 275 Rust tests |
-| B: Firefox | `web/browser-tests/` (headless Firefox via puppeteer-core, throwaway seeded servers on free ports; axe-core for WCAG 2.1 AA) | `just browser-test` | 41 steps (+1 with `MAU_BROWSER_NETWORK=1`) |
+| C: page and component | `web/src/**/*.svelte.test.ts` (jsdom, Testing Library, mock library in `web/src/test/fixtures.ts`, mock API by route) | `npx vitest run --project client` | 268 web tests in all |
+| A: API | `crates/mau-server/src/**` tests against a temporary SQLite database (`app_tests.rs`, `access_tests.rs`, and per module) | `cargo test` | 287 Rust tests |
+| B: Firefox | `web/browser-tests/` (headless Firefox via puppeteer-core, throwaway seeded servers on free ports; axe-core for WCAG 2.1 AA) | `just browser-test` | 42 steps (+1 with `MAU_BROWSER_NETWORK=1`) |
 | E: Playwright | `web/e2e/` (Chromium) | `just e2e`, and in CI | 5 |
 
 `just test` runs the unit, page, and API tests with type checks. Every

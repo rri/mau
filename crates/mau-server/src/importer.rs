@@ -941,6 +941,11 @@ pub struct Choice {
 #[ts(export)]
 pub struct CommitRequest {
     pub choices: Vec<Choice>,
+    /// One of the reader's libraries, for the books; their default when
+    /// left out.
+    #[serde(default)]
+    #[ts(optional)]
+    pub library_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -1006,6 +1011,20 @@ pub async fn commit(
     Json(req): Json<CommitRequest>,
 ) -> ApiResult<Json<SaveProgress>> {
     let job = job_of(&state, &id, &s.user.id)?;
+    // The library asked for must be the reader's (saving runs in the
+    // background, too late to say so).
+    if let Some(l) = &req.library_id {
+        let mut conn = state.db.acquire().await?;
+        if library::library_for(&mut conn, &s.user.id, Some(l))
+            .await?
+            .is_none()
+        {
+            return Err(ApiError::bad_request(
+                "library_id",
+                "Choose one of your libraries.",
+            ));
+        }
+    }
     let total = {
         let mut j = job.lock().unwrap();
         if !j.matched() {
@@ -1108,9 +1127,9 @@ async fn save(
     // default library.
     let mut tx = state.db.begin().await?;
     let seq = library::next_seq(&mut tx).await?;
-    let into = library::library_for(&mut tx, user_id, None)
+    let into = library::library_for(&mut tx, user_id, req.library_id.as_deref())
         .await?
-        .ok_or_else(|| ApiError::internal("a reader without a default library"))?;
+        .ok_or_else(|| ApiError::bad_request("library_id", "Choose one of your libraries."))?;
     let ranks = ranks_for(&mut tx, user_id, plans.len()).await?;
     let mut clock = state.clock.lock().unwrap().now(now_ms() as u64);
     let mut next_hlc = || {
@@ -1719,6 +1738,25 @@ mod tests {
 
         // Export as JSON and import it into a fresh account.
         let res = router_get_text(&app, "/api/export.json", &cookie).await;
+        // Each book names its libraries, each copy its library.
+        let exported: Value = serde_json::from_str(&res).unwrap();
+        assert!(
+            exported["books"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|b| b["libraries"] == json!(["Personal Library"]))
+        );
+        assert_eq!(
+            exported["books"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|b| b["copies"].as_array().unwrap())
+                .next()
+                .unwrap()["library"],
+            "Personal Library"
+        );
         let (_, other) = app.user("juno", false).await;
         let res = run_import(&app, &other, "mau", &res).await;
         assert_eq!(res["done"]["imported"], 2);

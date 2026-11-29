@@ -18,7 +18,15 @@ import { auth } from '#lib/auth.svelte.ts';
 import { library } from '#lib/library.svelte.ts';
 import { toasts } from '#lib/toast.svelte.ts';
 import { at, nav } from '../../../test/app-mocks.ts';
-import { freezeTime, ME, mockApi, signIn, useLibrary } from '../../../test/fixtures.ts';
+import {
+	addLibrary,
+	freezeTime,
+	ME,
+	mockApi,
+	sampleLibrary,
+	signIn,
+	useLibrary
+} from '../../../test/fixtures.ts';
 
 const reauth = () =>
 	new Response(JSON.stringify({ error: 'reauth_required', message: 'Confirm it’s you.' }), {
@@ -356,6 +364,7 @@ describe('Publishing, Google Books, invites', () => {
 				kind: 'finished',
 				tag: null,
 				include_ratings: true,
+				library_id: null,
 				include_notes: false,
 				token: 'tok1'
 			}
@@ -375,17 +384,31 @@ describe('Publishing, Google Books, invites', () => {
 			}
 		});
 		render(Publishing);
-		const card = (await screen.findByText('Finished books')).closest<HTMLElement>('.card')!;
+		const card = (await screen.findByText('Read')).closest<HTMLElement>('.card')!;
 		expect(card).toHaveTextContent('Public');
 		expect(card).toHaveTextContent('Includes ratings · /s/tok1');
 		expect(
 			screen.getByText(/Your books are private unless you publish them here/)
 		).toBeInTheDocument();
 		await userEvent.click(screen.getByRole('button', { name: 'Publish something' }));
-		await userEvent.selectOptions(screen.getByLabelText('What to publish'), 'tag');
+		// In order, what's published already greyed out.
+		const what = screen.getByLabelText('What to publish');
+		expect(
+			within(what)
+				.getAllByRole('option')
+				.map((o) => [o.textContent, (o as HTMLOptionElement).disabled])
+		).toEqual([
+			['Currently Reading', false],
+			['Shelved', false],
+			['Read (published)', true],
+			['Entire catalog', false],
+			['A library…', false],
+			['A tag…', false]
+		]);
+		expect(what).toHaveDisplayValue('Currently Reading');
+		await userEvent.selectOptions(what, 'tag');
 		expect(screen.getByLabelText('Tag')).toHaveDisplayValue('#book club');
-		// Always said, ticked or not.
-		expect(screen.getByText("Ratings and notes show on each book's own page.")).toBeInTheDocument();
+		expect(screen.queryByText(/show on each book's own page/)).toBeNull();
 		await userEvent.click(screen.getByLabelText('Include my notes'));
 		await userEvent.click(screen.getByRole('button', { name: 'Publish' }));
 		expect(body(fetch, '/publications')).toEqual({
@@ -414,7 +437,7 @@ describe('Publishing, Google Books, invites', () => {
 		expect(await screen.findByRole('alert')).toHaveTextContent('That’s already published.');
 		await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 		await userEvent.click(screen.getByRole('button', { name: 'Publish something' }));
-		expect(screen.getByLabelText('What to publish')).toHaveDisplayValue('Finished books');
+		expect(screen.getByLabelText('What to publish')).toHaveDisplayValue('Currently Reading');
 		expect(screen.getByLabelText('Include my ratings')).not.toBeChecked();
 		expect(screen.getByLabelText('Include my notes')).not.toBeChecked();
 		expect(screen.queryByRole('alert')).toBeNull();
@@ -429,6 +452,54 @@ describe('Publishing, Google Books, invites', () => {
 		expect(screen.getByRole('option', { name: 'A tag… (no tags yet)' })).toBeDisabled();
 	});
 
+	it('SET-41 a library can be published; published libraries and tags are greyed out', async () => {
+		const d = sampleLibrary();
+		addLibrary(d, 'office', 'Office');
+		useLibrary(d);
+		const fetch = mockApi({
+			'GET /publications': [
+				{
+					id: 's1',
+					kind: 'library',
+					tag: null,
+					library_id: 'lib-personal',
+					include_ratings: false,
+					include_notes: false,
+					token: 't1'
+				},
+				{
+					id: 's2',
+					kind: 'tag',
+					tag: 'book club',
+					library_id: null,
+					include_ratings: false,
+					include_notes: false,
+					token: 't2'
+				}
+			],
+			'POST /publications': { ok: true }
+		});
+		render(Publishing);
+		expect(await screen.findByText('Personal Library', { selector: '.name' })).toBeInTheDocument();
+		await userEvent.click(screen.getByRole('button', { name: 'Publish something' }));
+		await userEvent.selectOptions(screen.getByLabelText('What to publish'), 'library');
+		const lib = screen.getByLabelText('Library');
+		expect(lib).toHaveDisplayValue('Office');
+		expect(screen.getByRole('option', { name: 'Personal Library (published)' })).toBeDisabled();
+		await userEvent.selectOptions(screen.getByLabelText('What to publish'), 'tag');
+		expect(screen.getByRole('option', { name: '#book club (published)' })).toBeDisabled();
+		expect(screen.getByLabelText('Tag')).not.toHaveDisplayValue('#book club');
+		await userEvent.selectOptions(screen.getByLabelText('What to publish'), 'library');
+		await userEvent.click(screen.getByRole('button', { name: 'Publish' }));
+		expect(body(fetch, '/publications')).toEqual({
+			kind: 'library',
+			tag: null,
+			library_id: 'office',
+			include_ratings: false,
+			include_notes: false
+		});
+	});
+
 	it('SET-42 showing ratings and notes, a new link, and unpublishing each confirm with a toast', async () => {
 		mockApi({
 			'GET /publications': [
@@ -437,6 +508,7 @@ describe('Publishing, Google Books, invites', () => {
 					kind: 'active',
 					tag: null,
 					include_ratings: false,
+					library_id: null,
 					include_notes: true,
 					token: 't'
 				}

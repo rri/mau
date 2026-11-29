@@ -363,9 +363,11 @@ These follow the app's own rules (reading:write). Each takes an optional
 
 `GET`, `POST /api/v1/publications`; `PATCH`, `DELETE
 /api/v1/publications/{id}` (publishing:read, publishing:write), as in
-Settings › Publishing. Creating takes `{"kind": "finished" | "active" | "tag"
-| "catalog", "tag": null, "include_ratings": false, "include_notes": false}`
-(all but `tag` required); each kind (and tag) once, else 409 `exists`.
+Settings › Publishing. Creating takes `{"kind": "active" | "shelved" |
+"finished" | "catalog" | "library" | "tag", "tag": null, "library_id": null,
+"include_ratings": false, "include_notes": false}` (`tag` for a tag,
+`library_id` for one of the reader's libraries, otherwise optional); each
+kind (and tag, and library) once, else 409 `exists`.
 Changing takes any of `include_ratings`, `include_notes` and `"new_link":
 true`. Publishing notes (`"include_notes": true`, on creating or changing)
 also needs notes:read, since anyone, the app included, can then read them on

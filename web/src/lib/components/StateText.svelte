@@ -6,16 +6,16 @@
 </script>
 
 {#if info.state === 'finished'}
-	<!-- Without a known date, just "Finished". -->
+	<!-- Without a known date, just "Read". -->
 	<span class="st fin"
-		>Finished{r?.finished_on && r.finished_on !== UNKNOWN_DATE
+		>Read{r?.finished_on && r.finished_on !== UNKNOWN_DATE
 			? ` · ${fmtDate(r.finished_on)}`
 			: ''}</span
 	>
 {:else if info.state === 'active'}
-	<span class="st act">Active{r ? ` · ${progressText(r)}` : ''}</span>
+	<span class="st act">Currently Reading{r ? ` · ${progressText(r)}` : ''}</span>
 {:else}
-	<span class="st">Inactive{r && r.pos > 0 ? ` · ${progressText(r)}` : ''}</span>
+	<span class="st">Shelved{r && r.pos > 0 ? ` · ${progressText(r)}` : ''}</span>
 {/if}
 
 <style>

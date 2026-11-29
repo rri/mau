@@ -3,6 +3,7 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import type { Changes } from '../api/generated/Changes.ts';
 import type { DownloadCursor } from '../api/generated/DownloadCursor.ts';
+import type { LibraryRow } from '../api/generated/LibraryRow.ts';
 import type { Op } from '../api/generated/Op.ts';
 import { emptyData, tagKey, type Data } from './apply.ts';
 
@@ -24,11 +25,21 @@ export class Store {
 	}
 
 	static async open(userId: string): Promise<Store> {
-		const db = await openDB(Store.dbName(userId), 1, {
-			upgrade(db) {
-				for (const s of STORES) db.createObjectStore(s);
-				db.createObjectStore('outbox', { autoIncrement: true });
-				db.createObjectStore('meta');
+		const db = await openDB(Store.dbName(userId), 2, {
+			upgrade(db, oldVersion, _newVersion, tx) {
+				if (oldVersion < 1) {
+					for (const s of STORES) db.createObjectStore(s);
+					db.createObjectStore('outbox', { autoIncrement: true });
+					db.createObjectStore('meta');
+					return;
+				}
+				// 2: books name the libraries holding them. A copy from before
+				// is downloaded again (unsent changes stay and go after).
+				if (oldVersion < 2) {
+					for (const s of STORES) tx.objectStore(s).clear();
+					tx.objectStore('meta').delete('since');
+					tx.objectStore('meta').delete('download');
+				}
 			}
 		});
 		return new Store(db);
@@ -47,6 +58,8 @@ export class Store {
 		const since = ((await tx.objectStore('meta').get('since')) as number | undefined) ?? 0;
 		const download = ((await tx.objectStore('meta').get('download')) ??
 			null) as DownloadCursor | null;
+		const libraries = ((await tx.objectStore('meta').get('libraries')) ?? []) as LibraryRow[];
+		for (const l of libraries) server.libraries.set(l.id, l);
 		await tx.done;
 		return { server, outbox, since, download };
 	}
@@ -79,6 +92,12 @@ export class Store {
 		for (const r of c.readings) tx.objectStore('readings').put(r, r.id);
 		for (const e of c.events) tx.objectStore('events').put(e, e.id);
 		for (const w of c.works) tx.objectStore('works').put(w, w.id);
+		tx.objectStore('meta').put(c.libraries, 'libraries');
+		// Copies of a library that isn't the reader's any more go.
+		const mine = new Set(c.libraries.map((l) => l.id));
+		const copies = tx.objectStore('copies');
+		for (let cur = await copies.openCursor(); cur; cur = await cur.continue())
+			if (!mine.has((cur.value as { library_id: string }).library_id)) await cur.delete();
 		if (download) tx.objectStore('meta').put(download, 'download');
 		else {
 			tx.objectStore('meta').put(c.seq, 'since');

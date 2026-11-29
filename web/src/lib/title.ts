@@ -38,12 +38,19 @@ const PREFIXES: [string, string][] = [
 
 export function pageTitle(
 	path: string,
-	{ signedIn, status = 200, book }: { signedIn: boolean; status?: number; book?: string | null }
+	{
+		signedIn,
+		status = 200,
+		book,
+		library
+	}: { signedIn: boolean; status?: number; book?: string | null; library?: string | null }
 ): string {
 	if (status === 404) return 'Page not found · mau';
 	if (status >= 400) return 'Something went wrong · mau';
 	if (path === '/') return signedIn ? 'Home · mau' : 'mau · your personal library and reading log';
 	const p = path.length > 1 ? path.replace(/\/$/, '') : path;
+	if (p === '/catalog/libraries') return 'Libraries · mau';
+	if (p.startsWith('/catalog/libraries/')) return `${library || 'Library'} · mau`;
 	if (p.startsWith('/catalog/')) return `${book || 'Book'} · mau`;
 	const name = PAGES[p] ?? PREFIXES.find(([pre]) => p.startsWith(pre))?.[1];
 	return name ? `${name} · mau` : 'mau';

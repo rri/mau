@@ -77,7 +77,7 @@ describe('READ-ACT: reading actions', () => {
 	it('READ-ACT-06 pause moves the book to the top of the inactive books', () => {
 		pause(info('mm'));
 		expect(order()).toEqual(['lhod:active', 'mm:inactive', 'se:inactive', 'bk:inactive']);
-		expect(toasts.current?.message).toBe('Paused Middlemarch');
+		expect(toasts.current?.message).toBe('Shelved Middlemarch');
 		toasts.runAction();
 		expect(order()).toEqual(['lhod:active', 'mm:active', 'se:inactive', 'bk:inactive']);
 	});

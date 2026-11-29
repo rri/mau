@@ -269,7 +269,7 @@ async fn published_items_show_only_what_they_name_and_no_notes_unless_chosen() {
     // own page; no ratings or notes anywhere unless chosen.
     let (status, page) = html(&app, &format!("/s/{token}")).await;
     assert_eq!(status, 200);
-    assert_eq!(page.matches("<h1>Finished</h1>").count(), 1);
+    assert_eq!(page.matches("<h1>Read</h1>").count(), 1);
     assert!(!page.contains("<h2"));
     assert!(page.contains("Book 11"));
     assert!(page.contains(&format!("href=\"/s/{token}/b11\"")));

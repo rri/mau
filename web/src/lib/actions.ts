@@ -198,7 +198,7 @@ export function pause(info: BookInfo) {
 			fields: { active: false, rank: topOfInactive(info.book.id) }
 		}
 	]);
-	toasts.undo(`Paused ${info.title}`, () =>
+	toasts.undo(`Shelved ${info.title}`, () =>
 		library.commit([{ type: 'book.set', id: info.book.id, fields: before }])
 	);
 }

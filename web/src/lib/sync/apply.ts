@@ -6,6 +6,7 @@
 import type { BookRow } from '../api/generated/BookRow.ts';
 import type { CopyRow } from '../api/generated/CopyRow.ts';
 import type { EventRow } from '../api/generated/EventRow.ts';
+import type { LibraryRow } from '../api/generated/LibraryRow.ts';
 import type { Op } from '../api/generated/Op.ts';
 import type { ReadingRow } from '../api/generated/ReadingRow.ts';
 import type { TagRow } from '../api/generated/TagRow.ts';
@@ -19,6 +20,8 @@ export type Data = {
 	readings: Map<string, ReadingRow>;
 	events: Map<string, EventRow>;
 	works: Map<string, WorkRow>;
+	/** The reader's libraries, as the server last listed them. */
+	libraries: Map<string, LibraryRow>;
 };
 
 export const tagKey = (bookId: string, tag: string) => `${bookId}\u0000${tag}`;
@@ -30,7 +33,8 @@ export function emptyData(): Data {
 		copies: new Map(),
 		readings: new Map(),
 		events: new Map(),
-		works: new Map()
+		works: new Map(),
+		libraries: new Map()
 	};
 }
 
@@ -42,7 +46,8 @@ export function cloneData(d: Data): Data {
 		copies: new Map(d.copies),
 		readings: new Map(d.readings),
 		events: new Map(d.events),
-		works: new Map(d.works)
+		works: new Map(d.works),
+		libraries: new Map(d.libraries)
 	};
 }
 

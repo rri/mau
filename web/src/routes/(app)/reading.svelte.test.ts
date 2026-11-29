@@ -82,7 +82,7 @@ describe('Reading list', () => {
 		expect(info('mm').reading!.pos).toBe(300);
 		await userEvent.click(screen.getByRole('button', { name: 'Pause Middlemarch' }));
 		expect(info('mm').state).toBe('inactive');
-		expect(toasts.current?.message).toBe('Paused Middlemarch');
+		expect(toasts.current?.message).toBe('Shelved Middlemarch');
 		await userEvent.click(screen.getByRole('button', { name: 'Resume The Brothers Karamazov' }));
 		expect(info('bk').state).toBe('active');
 	});

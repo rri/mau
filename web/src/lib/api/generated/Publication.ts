@@ -2,9 +2,14 @@
 
 export type Publication = { id: string, 
 /**
- * finished, active, tag, or catalog
+ * active (currently reading), shelved, finished (read), catalog,
+ * library, or tag
  */
-kind: string, tag: string | null, include_ratings: boolean, include_notes: boolean, 
+kind: string, tag: string | null, 
+/**
+ * A library of the reader's (kind library).
+ */
+library_id: string | null, include_ratings: boolean, include_notes: boolean, 
 /**
  * The publication's own link is /s/<token>.
  */

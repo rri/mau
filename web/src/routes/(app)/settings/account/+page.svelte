@@ -9,6 +9,7 @@
 	import { setAppearance, storedAppearance, type Appearance } from '#lib/theme.ts';
 	import { toasts } from '#lib/toast.svelte.ts';
 	import PageHead from '#lib/components/PageHead.svelte';
+	import { defaultLibrary, librariesOf } from '#lib/libraries.ts';
 
 	const me = auth.me!;
 	let displayName = $state(me.display_name);
@@ -47,6 +48,24 @@
 			error = (err as Error).message;
 		} finally {
 			busy = false;
+		}
+	}
+
+	// ---- Default library ----------------------------------------------------
+	const libraries = $derived(librariesOf(library.view));
+	const defaultId = $derived(defaultLibrary(library.view)?.id ?? '');
+	let libError = $state('');
+	async function setDefault(e: Event) {
+		const id = (e.currentTarget as HTMLSelectElement).value;
+		libError = '';
+		try {
+			await patch(`/libraries/${id}`, { default: true });
+			await library.sync();
+			toasts.show(
+				`${library.view.libraries.get(id)?.name ?? 'That library'} is your default library`
+			);
+		} catch (err) {
+			libError = (err as Error).message;
 		}
 	}
 
@@ -109,6 +128,17 @@
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
 	<div class="row-end"><button class="btn primary" type="submit" disabled={busy}>Save</button></div>
 </form>
+
+<div class="sec">
+	<h2>Default library</h2>
+	<label class="field"
+		>New books go to<select value={defaultId} onchange={setDefault} disabled={!library.online}>
+			{#each libraries as l (l.id)}<option value={l.id}>{l.name}</option>{/each}
+		</select></label
+	>
+	{#if !library.online}<p class="help">Changing it needs a connection.</p>{/if}
+	{#if libError}<p class="error" role="alert">{libError}</p>{/if}
+</div>
 
 <div class="sec">
 	<h2>Appearance (this device)</h2>

@@ -28,6 +28,9 @@ struct Published {
     user_id: String,
     kind: String,
     tag: Option<String>,
+    library_id: Option<String>,
+    /// The library's name (kind library).
+    library_name: Option<String>,
     include_ratings: bool,
     include_notes: bool,
     token: String,
@@ -48,8 +51,7 @@ struct Item {
 /// Where a book stands, as the public may see it: pages only for books
 /// being read, as on the profile.
 enum Status {
-    NotStarted,
-    Paused,
+    Shelved,
     Reading { pos: i64, total: i64, percent: bool },
     Finished(Option<String>),
 }
@@ -57,16 +59,17 @@ enum Status {
 impl Status {
     fn text(&self) -> String {
         match self {
-            Status::NotStarted => "Not started".into(),
-            Status::Paused => "Paused".into(),
+            Status::Shelved => "Shelved".into(),
             Status::Reading {
                 pos, percent: true, ..
-            } => format!("Reading · {pos}%"),
-            Status::Reading { pos, total, .. } => format!("Reading · page {pos} of {total}"),
-            Status::Finished(Some(d)) if d != crate::importer::UNKNOWN_DATE => {
-                format!("Finished · {}", month_year(d))
+            } => format!("Currently Reading · {pos}%"),
+            Status::Reading { pos, total, .. } => {
+                format!("Currently Reading · page {pos} of {total}")
             }
-            Status::Finished(_) => "Finished".into(),
+            Status::Finished(Some(d)) if d != crate::importer::UNKNOWN_DATE => {
+                format!("Read · {}", month_year(d))
+            }
+            Status::Finished(_) => "Read".into(),
         }
     }
 
@@ -93,9 +96,11 @@ fn month_year(date: &str) -> String {
 
 fn title_of(s: &Published) -> String {
     match s.kind.as_str() {
-        "finished" => "Finished".into(),
-        "active" => "Currently reading".into(),
-        "catalog" => "Library".into(),
+        "active" => "Currently Reading".into(),
+        "shelved" => "Shelved".into(),
+        "finished" => "Read".into(),
+        "catalog" => "Catalog".into(),
+        "library" => s.library_name.clone().unwrap_or_else(|| "Library".into()),
         _ => format!("#{}", s.tag.as_deref().unwrap_or("")),
     }
 }
@@ -118,8 +123,9 @@ async fn items(state: &AppState, s: &Published) -> sqlx::Result<Vec<Item>> {
         .bind(owner)
         .fetch_all(&state.db)
         .await?;
-    let tagged: Vec<String> = match &s.tag {
-        Some(t) => {
+    // The books in the tag, or the library.
+    let chosen: Vec<String> = match (s.kind.as_str(), &s.tag, &s.library_id) {
+        ("tag", Some(t), _) => {
             sqlx::query_scalar(
                 "SELECT book_id FROM book_tags WHERE user_id = ? AND tag = ? AND present = 1",
             )
@@ -128,7 +134,15 @@ async fn items(state: &AppState, s: &Published) -> sqlx::Result<Vec<Item>> {
             .fetch_all(&state.db)
             .await?
         }
-        None => vec![],
+        ("library", _, Some(l)) => sqlx::query_scalar(
+            "SELECT b.id FROM books b JOIN holdings h ON h.work_id = b.work_id AND h.deleted = 0
+                 WHERE b.user_id = ? AND b.deleted = 0 AND h.library_id = ?",
+        )
+        .bind(owner)
+        .bind(l)
+        .fetch_all(&state.db)
+        .await?,
+        _ => vec![],
     };
     // (item, added at, rank)
     let mut list: Vec<(Item, i64, Option<String>)> = rows
@@ -136,7 +150,8 @@ async fn items(state: &AppState, s: &Published) -> sqlx::Result<Vec<Item>> {
         .filter(|r| match s.kind.as_str() {
             "finished" => r.6.is_some(),
             "active" => r.10 && r.6.is_none(),
-            "tag" => tagged.contains(&r.11),
+            "shelved" => !r.10 && r.6.is_none(),
+            "tag" | "library" => chosen.contains(&r.11),
             _ => true,
         })
         .map(|r| {
@@ -152,8 +167,7 @@ async fn items(state: &AppState, s: &Published) -> sqlx::Result<Vec<Item>> {
                     total: r.8.unwrap_or(0),
                     percent: r.12.as_deref() == Some("percent"),
                 },
-                (None, Some(_), false) => Status::Paused,
-                (None, None, _) => Status::NotStarted,
+                (None, _, _) => Status::Shelved,
             };
             (
                 Item {
@@ -328,6 +342,20 @@ fn notes(n: &Option<String>) -> Markup {
     }
 }
 
+/// mau's icon, in the page itself: a 2 KB image isn't worth a request of
+/// its own, which showed it a moment after the rest.
+fn icon_data_url() -> &'static str {
+    use base64::Engine;
+    static URL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let svg = include_str!("../../../web/static/icon.svg");
+        format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(svg)
+        )
+    });
+    &URL
+}
+
 fn page(title: &str, description: &str, body: Markup) -> Markup {
     let font = crate::web::asset_path("instrument-sans-latin-wght-normal");
     let script = crate::web::asset_path("pinyon-script-latin-400-normal");
@@ -356,7 +384,7 @@ fn page(title: &str, description: &str, body: Markup) -> Markup {
                 main {
                     // The instance's front page, as on every public page.
                     a.brand href="/" {
-                        img src="/icon.svg" alt="" width="34" height="34";
+                        img src=(icon_data_url()) alt="" width="34" height="34";
                         span { "mau" }
                     }
                     (body)
@@ -416,7 +444,7 @@ async fn owner_by_name(state: &AppState, username: &str) -> sqlx::Result<Option<
 
 async fn published_by(state: &AppState, user_id: &str) -> sqlx::Result<Vec<Published>> {
     sqlx::query_as(
-        "SELECT user_id, kind, tag, include_ratings, include_notes, token FROM publications WHERE user_id = ? ORDER BY created_at",
+        "SELECT user_id, kind, tag, library_id, (SELECT name FROM libraries l WHERE l.id = library_id) AS library_name, include_ratings, include_notes, token FROM publications WHERE user_id = ? ORDER BY created_at",
     )
     .bind(user_id)
     .fetch_all(&state.db)
@@ -650,7 +678,7 @@ async fn published(
     token: &str,
 ) -> sqlx::Result<Option<(Published, String, String)>> {
     let s: Option<Published> = sqlx::query_as(
-        "SELECT user_id, kind, tag, include_ratings, include_notes, token FROM publications WHERE token = ?",
+        "SELECT user_id, kind, tag, library_id, (SELECT name FROM libraries l WHERE l.id = library_id) AS library_name, include_ratings, include_notes, token FROM publications WHERE token = ?",
     )
     .bind(token)
     .fetch_optional(&state.db)
@@ -711,6 +739,77 @@ mod tests {
         item["token"].as_str().unwrap().to_string()
     }
 
+    /// PUB-05: Shelved is the unfinished books not being read; a library is
+    /// its books, under its name; leaving the library unpublishes it.
+    #[tokio::test]
+    async fn shelved_and_a_library() {
+        let app = TestApp::new().await;
+        let (uid, cookie) = app.user("rri", false).await;
+        add_book(&app, &uid, "ba", "Being Read", "active = 1").await;
+        reading(&app, &uid, "ba", None, 10, 100).await;
+        add_book(&app, &uid, "bs", "Set Aside", "").await;
+        reading(&app, &uid, "bs", None, 50, 300).await;
+        add_book(&app, &uid, "bn", "Never Begun", "").await;
+        add_book(&app, &uid, "bf", "Done With", "").await;
+        reading(&app, &uid, "bf", Some("2026-10-20"), 100, 100).await;
+        let shelved = publish(
+            &app,
+            &cookie,
+            json!({"kind": "shelved", "include_ratings": false, "include_notes": false}),
+        )
+        .await;
+        let html = get_html(&app, &format!("/s/{shelved}")).await;
+        assert!(html.contains("<h1>Shelved</h1>"));
+        assert!(html.contains("Set Aside") && html.contains("Never Begun"));
+        assert!(!html.contains("Being Read") && !html.contains("Done With"));
+
+        sql(
+            &app,
+            "INSERT INTO libraries (id, name, created_at, seq) VALUES ('office', 'Office', 0, 0)"
+                .into(),
+        )
+        .await;
+        sql(&app, format!("INSERT INTO library_owners (library_id, user_id, added_at) VALUES ('office', '{uid}', 0)")).await;
+        sql(&app, "INSERT INTO holdings (id, library_id, work_id, added_at, seq) VALUES ('h1', 'office', 'w-bf', 0, 0)".into()).await;
+        // Only one's own libraries.
+        let (status, _) = app
+            .post(
+                "/api/publications",
+                json!({"kind": "library", "library_id": "nope", "include_ratings": false, "include_notes": false}),
+                Some(&cookie),
+            )
+            .await;
+        assert_eq!(status, 400);
+        let office = publish(
+            &app,
+            &cookie,
+            json!({"kind": "library", "library_id": "office", "include_ratings": false, "include_notes": false}),
+        )
+        .await;
+        let html = get_html(&app, &format!("/s/{office}")).await;
+        assert!(html.contains("<h1>Office</h1>"));
+        assert!(html.contains("Done With") && !html.contains("Set Aside"));
+        // Once only.
+        let (status, _) = app
+            .post(
+                "/api/publications",
+                json!({"kind": "library", "library_id": "office", "include_ratings": false, "include_notes": false}),
+                Some(&cookie),
+            )
+            .await;
+        assert_eq!(status, 409);
+        let (status, _) = app
+            .post(
+                "/api/libraries/office/leave",
+                json!({"books": "none"}),
+                Some(&cookie),
+            )
+            .await;
+        assert_eq!(status, 200);
+        let (status, _) = app.get(&format!("/s/{office}"), None).await;
+        assert_eq!(status, 404);
+    }
+
     /// PUB-01
     #[tokio::test]
     async fn profile_lists_published_items_only() {
@@ -744,7 +843,7 @@ mod tests {
         let html = get_html(&app, "/u/rri").await;
         assert!(html.contains("Slow reader."));
         assert!(html.contains("Piranesi"));
-        assert!(html.contains("Finished · Oct 2026"));
+        assert!(html.contains("Read · Oct 2026"));
         // Ratings and notes live on the book's own page, never the profile.
         assert!(!html.contains('★'));
         assert!(!html.contains("Statues."));
@@ -795,16 +894,15 @@ mod tests {
         // progress strip; notes make no difference to the layout.
         assert_eq!(html.matches("<ul class=\"shelf").count(), 3);
         assert!(!html.contains("class=\"reading"));
-        let paged = html.find("Reading · page 140 of 304").unwrap();
-        let percent = html.find("Reading · 42%").unwrap();
+        let paged = html.find("Currently Reading · page 140 of 304").unwrap();
+        let percent = html.find("Currently Reading · 42%").unwrap();
         assert!(paged < percent, "rank A before B");
         assert!(html.contains("<div class=\"strip on\"><span style=\"width:46%\">"));
         // Pages only while reading; the rest say where they stand.
         let all = get_html(&app, &format!("/s/{catalog}")).await;
-        assert!(all.contains("Paused<"));
+        assert_eq!(all.matches("Shelved<").count(), 2, "started or not");
         assert!(!all.contains("page 50 of 300"));
-        assert!(all.contains("Not started<"));
-        assert!(all.contains("Reading · page 140 of 304"));
+        assert!(all.contains("Currently Reading · page 140 of 304"));
         // Strips keep their space on every tile.
         assert_eq!(
             html.matches("class=\"strip").count(),
@@ -843,14 +941,14 @@ mod tests {
         let html = get_html(&app, &format!("/s/{token}/b")).await;
         assert!(html.contains("<h1>Piranesi</h1>"));
         assert!(html.contains("<div class=\"cover\" aria-hidden=\"true\""));
-        assert!(html.contains("Finished · Oct 2026"));
+        assert!(html.contains("Read · Oct 2026"));
         assert_eq!(html.matches("<h2>").count(), 3, "status, rating, notes");
         assert_eq!(html.matches("Not published").count(), 2);
         assert!(!html.contains('★'));
         assert!(!html.contains("The House is kind."));
         // The trail leads back to the owner and the item.
         assert!(html.contains("<a href=\"/u/rri\">rri</a>"));
-        assert!(html.contains(&format!("<a href=\"/s/{token}\">Finished</a>")));
+        assert!(html.contains(&format!("<a href=\"/s/{token}\">Read</a>")));
         assert!(html.contains("<span aria-current=\"page\">Piranesi</span>"));
 
         app.request(
@@ -921,7 +1019,10 @@ mod tests {
                 brand < html.find("<h1>").unwrap(),
                 "{path}: the brand comes first"
             );
-            assert!(html.contains("src=\"/icon.svg\""));
+            assert!(
+                html.contains("src=\"data:image/svg+xml;base64,"),
+                "the icon is in the page"
+            );
             assert!(!html.contains("Shared from"));
             assert!(html.contains("or is no longer published") == path.contains("nobody"));
         }

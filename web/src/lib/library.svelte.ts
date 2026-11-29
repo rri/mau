@@ -227,6 +227,14 @@ class Library {
 		}
 		for (const e of c.events) s.events.set(e.id, e);
 		for (const w of c.works) s.works.set(w.id, w);
+		// The libraries, all of them each time; a library that's gone takes
+		// its copies with it.
+		const libs = JSON.stringify(c.libraries);
+		const changedLibs = libs !== JSON.stringify([...s.libraries.values()]);
+		if (changedLibs) {
+			s.libraries = new Map(c.libraries.map((l) => [l.id, l]));
+			for (const [id, x] of s.copies) if (!s.libraries.has(x.library_id)) s.copies.delete(id);
+		}
 		// Most syncs (the minutely check) bring nothing: keep the same view, so
 		// the screens don't redraw.
 		const rows =
@@ -235,7 +243,8 @@ class Library {
 			c.copies.length +
 			c.readings.length +
 			c.events.length +
-			c.works.length;
+			c.works.length +
+			(changedLibs ? 1 : 0);
 		if (rows || this.pending !== this.outbox.length) this.rebuild();
 		if (c.books.length || c.works.length) this.prefetchCovers();
 	}

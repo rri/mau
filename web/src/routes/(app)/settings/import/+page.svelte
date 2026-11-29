@@ -9,6 +9,7 @@
 	import type { JobStatus } from '#lib/api/generated/JobStatus.ts';
 	import type { RowStatus } from '#lib/api/generated/RowStatus.ts';
 	import { library } from '#lib/library.svelte.ts';
+	import { defaultLibrary, librariesOf } from '#lib/libraries.ts';
 	import PageHead from '#lib/components/PageHead.svelte';
 
 	const SOURCES = [
@@ -48,6 +49,9 @@
 	let rows = $state<RowStatus[]>([]);
 	let tab = $state<(typeof KINDS)[number]['k']>('matched');
 	let choices = $state<Record<number, string>>({});
+	/** The library the books go into: the default to start. */
+	const libraries = $derived(librariesOf(library.view));
+	let libraryId = $state(defaultLibrary(library.view)?.id ?? '');
 	let refused = $state({ count: 0, reason: '' });
 	let result = $state<CommitResult | null>(null);
 	// Rows corrected on this tab stay in view until the tab changes, even if
@@ -231,7 +235,8 @@
 				return { index, action: 'match', candidate: Number(v) };
 			});
 			const p = await post<{ done: number; total: number }>(`/import/${job}/commit`, {
-				choices: list
+				choices: list,
+				...(libraryId ? { library_id: libraryId } : {})
 			});
 			progress = p;
 			step = 'saving';
@@ -276,7 +281,7 @@
 		>
 		<label class="field">File<input type="file" accept=".csv,.tsv,.txt,.json" bind:files /></label>
 		<p class="help">
-			Nothing changes until you review and confirm. Books you haven't finished come in as inactive.
+			Nothing changes until you review and confirm. Books you haven't finished come in as shelved.
 		</p>
 		<div class="row-end">
 			<button class="btn primary" type="button" onclick={read} disabled={busy}>Read file</button>
@@ -294,7 +299,7 @@
 			{/each}
 		</div>
 		<p class="help">
-			State values like read, finished, done, or yes mean finished; anything else comes in inactive.
+			State values like read, finished, done, or yes mean finished; anything else comes in shelved.
 		</p>
 		<div class="row-end">
 			<button class="btn" type="button" onclick={reset}>Cancel</button>
@@ -384,6 +389,13 @@
 				</li>
 			{/each}
 		</ul>
+		<label class="field"
+			>Into the library<select bind:value={libraryId}>
+				{#each libraries as l (l.id)}<option value={l.id}
+						>{l.name}{l.owners.length > 1 ? ' (shared)' : ''}</option
+					>{/each}
+			</select></label
+		>
 		<div class="row-end">
 			<button class="btn" type="button" onclick={reset}>Cancel</button>
 			<button class="btn primary" type="button" onclick={commit} disabled={busy || toImport === 0}
@@ -405,7 +417,7 @@
 				Imported {result.imported}
 				{result.imported === 1 ? 'book' : 'books'}{result.skipped
 					? `, skipped ${result.skipped}`
-					: ''}. Unfinished ones are at the top of your inactive books.
+					: ''}. Unfinished ones are at the top of your shelved books.
 			</p>
 		{/if}
 		<div class="row-end">

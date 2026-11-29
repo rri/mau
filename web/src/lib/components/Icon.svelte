@@ -6,7 +6,8 @@
 		size = 16,
 		filled = true
 	}: {
-		name: 'plus' | 'pause' | 'play' | 'star' | 'check' | 'shelf' | 'up' | 'down';
+		name:
+			'plus' | 'pause' | 'play' | 'star' | 'check' | 'shelf' | 'up' | 'down' | 'people' | 'library';
 		size?: number;
 		filled?: boolean;
 	} = $props();
@@ -47,6 +48,26 @@
 			<rect x="4" y="4.5" width="4.2" height="15" rx="1" />
 			<rect x="10" y="4.5" width="4.2" height="15" rx="1" />
 			<path d="M16 6.2l3-.8 2 13.4-3 .8z" />
+		</g>
+	{:else if name === 'library'}
+		<!-- A library: pediment, three columns, steps. -->
+		<g
+			fill="none"
+			stroke="currentColor"
+			stroke-width="2"
+			stroke-linecap="round"
+			stroke-linejoin="round"
+		>
+			<path d="M3.5 9 12 4l8.5 5z" />
+			<path d="M6.5 12v5.5M12 12v5.5M17.5 12v5.5" />
+			<path d="M3.5 20.5h17" />
+		</g>
+	{:else if name === 'people'}
+		<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+			<circle cx="9" cy="8.5" r="3.2" />
+			<path d="M3.5 19c.6-3.3 2.8-5 5.5-5s4.9 1.7 5.5 5" />
+			<circle cx="16.5" cy="9.5" r="2.6" />
+			<path d="M16 14.2c2.4 0 4 1.5 4.5 4.3" />
 		</g>
 	{:else if name === 'star'}
 		<path

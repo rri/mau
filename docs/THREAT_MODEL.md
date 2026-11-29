@@ -205,7 +205,7 @@ Risk is the rating *after* the listed controls. Status: ✅ in place,
 
 | ID | Threat | Controls | Risk |
 |---|---|---|---|
-| I1 | Reading another user's library | All reads scoped to the session's user: their own items, tags and readings by user; copies and holdings only in libraries they own; a book, copy or manual entry can only go into a library the reader owns; manual entries visible only to owners of a library holding them ✅ | Low |
+| I1 | Reading another user's library | All reads scoped to the session's user: their own items, tags and readings by user; copies and holdings only in libraries they own; a book, copy or manual entry can only go into a library the reader owns; manual entries visible only to owners of a library holding them making, renaming, the default and leaving a library are checked against its owners (someone else's is "not found"); a reader may own up to 20 libraries ✅ | Low |
 | I2 | Account enumeration | Sign-in gives one answer for unknown or wrong; profiles with nothing published look like unknown names ✅. Username availability check and signup reveal taken names (needed for signup; 60 a minute per IP) ⚠️ | Low |
 | I3 | Secrets readable on disk | Directory mode 700 ✅. TOTP secrets and API keys stored in plain text (needed to use them) ⚠️; full-disk or volume encryption is the operator's 🔭. **The Hetzner volume isn't encrypted by mau or the operator** ⚠️ | Medium |
 | I4 | Backups leaking | Kept inside the private data directory ✅; **on maubooks.org there are no copies elsewhere** (so nothing else to leak; see D6) | Low |
