@@ -54,7 +54,7 @@ depends on it (§7).
 | ID | Asset | Why it matters |
 |---|---|---|
 | A1 | Account credentials: password hashes (Argon2id), recovery-code hashes, TOTP secrets (plain), session-token hashes, reset-link and invite-token hashes | Account takeover |
-| A2 | Library data: books, reading history, notes, ratings, tags, copies and their locations | Private by default; notes are never shared |
+| A2 | Library data: books, reading history, notes, ratings, tags, copies and their locations | Private by default; notes and ratings only on items their owner publishes with them |
 | A3 | Third-party API keys: the admin's provider keys and users' own Google Books keys (plain) | Quota theft, billing |
 | A4 | Admin powers: user management, signup mode, shared catalog, audit log | Instance takeover |
 | A5 | The shared catalog (works, editions, covers) | Integrity for everyone on the instance |
@@ -211,11 +211,11 @@ Risk is the rating *after* the listed controls. Status: ✅ in place,
 | I4 | Backups leaking | Kept inside the private data directory ✅; **on maubooks.org there are no copies elsewhere** (so nothing else to leak; see D6) | Low |
 | I5 | Data left on a shared browser | Sign-out deletes the device's IndexedDB copy ✅. Signing out while offline leaves the server session alive until it expires ⚠️ | Low |
 | I6 | Tracking through third-party requests | Covers are downloaded by the server and served from mau; the browser never contacts providers; **the landing page's fonts are bundled**; `Referrer-Policy: same-origin` ✅ | Low |
-| I7 | Public pages exposing too much | Only published items; notes never; ratings only if chosen ✅ | Low |
+| I7 | Public pages exposing too much | Only published items; ratings and notes only if chosen per item, and only on a book's own page (escaped), which answers only for that item's books (another reader's or an unknown book is "Nothing here"); pages only for books being read; an app needs notes:read to publish notes; pages are sent `no-cache`, so hiding notes, a new link or unpublishing takes effect at once ✅ | Low |
 | I8 | SQLite stale-memory bug (RUSTSEC-2026-0459, CVE-2026-119375) in the bundled SQLite | Needs a crafted `.db` + `-wal` pair placed where mau opens it; blocked by the private data directory ⚠️. Upgrade when sqlx allows `libsqlite3-sys` ≥ 0.39 🔭. **Ignored by name in CI's `cargo audit`, so any other advisory still fails the build** | Low |
 | **I9** | **Server log lines in public CI logs** | **What `mau-deploy` prints over SSH ends up in the public Actions log, so it prints only its own steps; mau's log (which on an instance without an admin holds the setup link) stays in the journal (finding V2-3, fixed)** ✅ | Low |
 | **I10** | **Deployment details in the public repository** | **`deploy/` and the workflow name the tailnet address, host key, paths, and users. Reaching any of them needs the tailnet and the deploy key ⚠️** | Low |
-| I11 | Reading data beyond what was allowed | `rating`, `notes`, `copies` and the current reading appear only with their read scopes; notes are marked Private on the consent screen; no scope reaches the account, the Google Books key, sessions or exports ✅ | Low |
+| I11 | Reading data beyond what was allowed | `rating`, `notes`, `copies` and the current reading appear only with their read scopes; publishing notes needs notes:read, so an app can't read them back from a public page; notes are marked Private on the consent screen; no scope reaches the account, the Google Books key, sessions or exports ✅ | Low |
 | I12 | Cross-origin reads of cookie-authenticated data | The cookie API sends no CORS headers; the CORS-open endpoints never read cookies; `Access-Control-Allow-Credentials` is never sent ✅ (tested) | Low |
 | I13 | Admins learning which apps a reader uses | Admin › Apps shows each app's number of people, never who; the audit log doesn't record connections or tokens ✅ (finding V3-4, fixed) | Low |
 | I14 | Tokens in a static app's browser storage | The app's responsibility; refresh rotation with reuse detection limits a stolen copy ⚠️ (docs/API.md says to keep only the newest) | Low |

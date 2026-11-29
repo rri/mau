@@ -1,6 +1,6 @@
 //! Who may call what: every endpoint signed out and as a regular user, the
 //! confirmation admins need for account-takeover powers, and the privacy of
-//! sessions, shares, public pages, exports, and the audit log.
+//! sessions, published items, public pages, exports, and the audit log.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -38,10 +38,10 @@ pub(crate) const SIGNED_IN: &[(&str, &str)] = &[
     ("GET", "/api/catalog/thumb?u=https://example.com/a.jpg"),
     ("GET", "/api/catalog/works/x"),
     ("POST", "/api/catalog/works/x/suggest"),
-    ("GET", "/api/shares"),
-    ("POST", "/api/shares"),
-    ("PATCH", "/api/shares/x"),
-    ("DELETE", "/api/shares/x"),
+    ("GET", "/api/publications"),
+    ("POST", "/api/publications"),
+    ("PATCH", "/api/publications/x"),
+    ("DELETE", "/api/publications/x"),
     ("GET", "/api/export.json"),
     ("GET", "/api/export.csv"),
     ("POST", "/api/import/preview"),
@@ -240,7 +240,7 @@ async fn sessions_are_listed_and_signed_out_only_for_their_owner() {
 }
 
 #[tokio::test]
-async fn shares_publish_only_what_they_name_and_never_notes() {
+async fn published_items_show_only_what_they_name_and_no_notes_unless_chosen() {
     let app = TestApp::new().await;
     let (rri, me) = app.user("rri", false).await;
     let (_, juno) = app.user("juno", false).await;
@@ -257,22 +257,40 @@ async fn shares_publish_only_what_they_name_and_never_notes() {
     }
     let (status, share) = app
         .post(
-            "/api/shares",
-            json!({"kind": "finished", "tag": null, "include_ratings": false}),
+            "/api/publications",
+            json!({"kind": "finished", "tag": null, "include_ratings": false, "include_notes": false}),
             Some(&me),
         )
         .await;
     assert_eq!(status, 200, "{share}");
     let token = share["token"].as_str().unwrap().to_string();
 
-    // The share page: titled once, all twelve books, no ratings, no notes.
+    // The item's page: titled once, all twelve books, each linking to its
+    // own page; no ratings or notes anywhere unless chosen.
     let (status, page) = html(&app, &format!("/s/{token}")).await;
     assert_eq!(status, 200);
-    assert_eq!(page.matches("Finished").count(), 2, "title + h1 only");
+    assert_eq!(page.matches("<h1>Finished</h1>").count(), 1);
     assert!(!page.contains("<h2"));
     assert!(page.contains("Book 11"));
+    assert!(page.contains(&format!("href=\"/s/{token}/b11\"")));
     assert!(!page.contains('★'));
     assert!(!page.contains("secret note"));
+    let (status, b11) = html(&app, &format!("/s/{token}/b11")).await;
+    assert_eq!(status, 200);
+    assert!(!b11.contains('★'));
+    assert!(!b11.contains("secret note"));
+    assert_eq!(b11.matches("Not published").count(), 2, "rating and notes");
+    // Only the item's own books: not another reader's, nor an unknown one.
+    let juno_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'juno'")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    book(&app, &juno_id, "jb", "Juno's Book", 5, "juno's note").await;
+    for other in ["jb", "nope"] {
+        let (status, page) = html(&app, &format!("/s/{token}/{other}")).await;
+        assert_eq!(status, 404, "{other}");
+        assert!(!page.contains("Juno's Book"));
+    }
 
     // The profile previews ten with a link to all of them.
     let (_, profile) = html(&app, "/u/rri").await;
@@ -283,21 +301,26 @@ async fn shares_publish_only_what_they_name_and_never_notes() {
     let (status, _, _) = app
         .request(
             "PATCH",
-            &format!("/api/shares/{id}"),
+            &format!("/api/publications/{id}"),
             Some(json!({"include_ratings": true})),
             Some(&juno),
         )
         .await;
     assert_eq!(status, 404);
-    app.request("DELETE", &format!("/api/shares/{id}"), None, Some(&juno))
-        .await;
+    app.request(
+        "DELETE",
+        &format!("/api/publications/{id}"),
+        None,
+        Some(&juno),
+    )
+    .await;
     assert_eq!(html(&app, &format!("/s/{token}")).await.0, 200);
 
     // Showing ratings, then a new link: the old one stops working.
     let (_, s, _) = app
         .request(
             "PATCH",
-            &format!("/api/shares/{id}"),
+            &format!("/api/publications/{id}"),
             Some(json!({"include_ratings": true, "new_link": true})),
             Some(&me),
         )
@@ -310,7 +333,11 @@ async fn shares_publish_only_what_they_name_and_never_notes() {
             .1
             .contains("Nothing here")
     );
-    assert!(html(&app, &format!("/s/{new}")).await.1.contains("★★★★"));
+    assert!(html(&app, &format!("/s/{token}/b1")).await.0 == 404);
+    let (_, b1) = html(&app, &format!("/s/{new}/b1")).await;
+    assert!(b1.contains("★★★★☆"), "{b1}");
+    assert!(b1.contains("aria-label=\"4 of 5 stars\""));
+    assert_eq!(b1.matches("Not published").count(), 1, "notes only");
 
     // A suspended owner's pages disappear.
     sqlx::query("UPDATE users SET suspended = 1 WHERE id = ?")
@@ -318,29 +345,26 @@ async fn shares_publish_only_what_they_name_and_never_notes() {
         .execute(&app.state.db)
         .await
         .unwrap();
-    assert!(
-        html(&app, &format!("/s/{new}"))
-            .await
-            .1
-            .contains("Nothing here")
-    );
-    assert!(html(&app, "/u/rri").await.1.contains("Nothing here"));
+    for page in [format!("/s/{new}"), format!("/s/{new}/b1"), "/u/rri".into()] {
+        assert!(html(&app, &page).await.1.contains("Nothing here"), "{page}");
+    }
 }
 
 #[tokio::test]
-async fn a_short_list_has_no_see_all_link() {
+async fn a_short_list_still_links_to_its_page() {
     let app = TestApp::new().await;
     let (rri, me) = app.user("rri", false).await;
     book(&app, &rri, "b1", "Only One", 0, "").await;
     app.post(
-        "/api/shares",
-        json!({"kind": "finished", "tag": null, "include_ratings": false}),
+        "/api/publications",
+        json!({"kind": "finished", "tag": null, "include_ratings": false, "include_notes": false}),
         Some(&me),
     )
     .await;
     let (_, profile) = html(&app, "/u/rri").await;
     assert!(profile.contains("Only One"));
-    assert!(!profile.contains("See all"));
+    // The same link however long the list, so it's always where it was.
+    assert!(profile.contains("See all 1"));
 }
 
 #[tokio::test]

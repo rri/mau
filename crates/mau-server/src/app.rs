@@ -162,14 +162,14 @@ pub fn router(state: AppState) -> Router {
         .route("/catalog/thumb", get(crate::covers::thumb))
         .route("/catalog/works/{id}", get(crate::catalog::work))
         .route("/catalog/works/{id}/suggest", post(crate::catalog::suggest))
-        // Sharing, import, export
+        // Publishing, import, export
         .route(
-            "/shares",
-            get(crate::shares::list).post(crate::shares::create),
+            "/publications",
+            get(crate::publishing::list).post(crate::publishing::create),
         )
         .route(
-            "/shares/{id}",
-            patch(crate::shares::update).delete(crate::shares::delete),
+            "/publications/{id}",
+            patch(crate::publishing::update).delete(crate::publishing::delete),
         )
         .route("/export.json", get(crate::export::json))
         .route("/export.csv", get(crate::export::csv))
@@ -277,7 +277,8 @@ pub fn router(state: AppState) -> Router {
         .route("/oauth/authorize", get(crate::api::oauth::authorize))
         .route("/covers/{name}", get(crate::covers::serve))
         .route("/u/{username}", get(crate::public::profile))
-        .route("/s/{token}", get(crate::public::share))
+        .route("/s/{token}", get(crate::public::item))
+        .route("/s/{token}/{book}", get(crate::public::book))
         .fallback(web::serve)
         .layer(middleware::from_fn_with_state(
             state.clone(),

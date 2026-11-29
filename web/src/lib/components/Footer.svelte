@@ -1,5 +1,5 @@
 <!-- The same footer on every page: where the source is, and its license.
-     (The server-rendered profile and share pages draw the same line in
+     (The server-rendered profile and published pages draw the same line in
      public.rs.) Colours follow the page's theme; the landing page, on its
      dark background, sets the --footer-* colours. -->
 <footer class="site-footer">

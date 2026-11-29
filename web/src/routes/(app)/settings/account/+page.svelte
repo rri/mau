@@ -89,8 +89,8 @@
 	>
 	<p class="help">
 		3–30 characters: a–z, 0–9, _ and -. If you change it, your profile moves to the new address
-		right away and the old address stops working. Share links keep working. Your old username stays
-		reserved for you for 30 days.
+		right away and the old address stops working. Links to what you publish keep working. Your old
+		username stays reserved for you for 30 days.
 	</p>
 	<label class="field"
 		>Time zone (decides what counts as "today")
@@ -134,7 +134,7 @@
 	<h2>Delete account</h2>
 	<p class="help">
 		Deletes your account and everything in it: books, readings, ratings, notes, copies, tags, and
-		shares. This can't be undone.
+		what you publish. This can't be undone.
 	</p>
 	<div class="row-end">
 		<a class="btn" href="/settings/import">Export my data first</a>

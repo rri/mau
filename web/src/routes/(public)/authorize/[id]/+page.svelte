@@ -68,7 +68,7 @@
 		}
 	}
 
-	/** Notes are never shared anywhere else in mau: say so. */
+	/** Notes are private unless the reader publishes them: say so. */
 	const asksForNotes = $derived(info?.scopes.some((s) => s.scope.startsWith('notes:')) ?? false);
 </script>
 
@@ -102,7 +102,7 @@
 		</p>
 		<div class="asked"><ScopeList scopes={info.scopes} markPrivate /></div>
 		{#if asksForNotes}
-			<p class="help">Your notes are private: mau never shares them anywhere else.</p>
+			<p class="help">Your notes are private: only you see them, unless you publish them.</p>
 		{/if}
 		{#if info.local}
 			<p class="notice">

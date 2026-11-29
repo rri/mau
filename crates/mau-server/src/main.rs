@@ -25,11 +25,11 @@ mod importer;
 mod library;
 mod providers;
 mod public;
+mod publishing;
 mod quotes;
 mod ratelimit;
 mod seed;
 mod settings;
-mod shares;
 mod util;
 mod web;
 

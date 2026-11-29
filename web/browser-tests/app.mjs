@@ -1,5 +1,5 @@
 // The signed-in app in real Firefox against a real server: reading, the book
-// page, breadcrumbs, adding, sharing, every page loading without console
+// page, breadcrumbs, adding, publishing, every page loading without console
 // errors, and axe accessibility checks in light and dark at two widths.
 
 import { NETWORK, openBrowser, sleep, startServer, steps } from './harness.mjs';
@@ -181,14 +181,75 @@ export async function run() {
 			});
 		else skip('Add: search Open Library', 'set MAU_BROWSER_NETWORK=1');
 
-		await step('Sharing: publish finished books; the public profile lists them', async () => {
-			await go('/settings/sharing', 'Share something');
-			await click('button', 'Share something');
+		await step('Publishing: publish finished books; the public profile lists them', async () => {
+			await go('/settings/publishing', 'Publish something');
+			await click('button', 'Publish something');
 			await click('button', 'Publish');
-			await until('No ratings');
+			await until('No ratings or notes');
 			await go('/u/rri', 'Finished');
 			await until('A Wizard of Earthsea');
 		});
+
+		await step('Publishing notes: a book opened from the gallery shows them', async () => {
+			server.sql(
+				"UPDATE books SET notes = 'Ged learns the true name.' WHERE work_id = (SELECT id FROM works WHERE title = 'A Wizard of Earthsea')"
+			);
+			await go('/u/rri', 'A Wizard of Earthsea');
+			await Promise.all([page.waitForNavigation(), click('a.bk', 'A Wizard of Earthsea')]);
+			await until('Not published');
+			if ((await text()).includes('Ged learns the true name.'))
+				throw new Error('notes unpublished');
+			await go('/settings/publishing', 'Show notes');
+			await click('button', 'Show notes');
+			await until('Includes notes');
+			await go('/u/rri', 'A Wizard of Earthsea');
+			if ((await text()).includes('Ged learns the true name.'))
+				throw new Error('notes on the profile');
+			await Promise.all([page.waitForNavigation(), click('a.bk', 'A Wizard of Earthsea')]);
+			await until('Ged learns the true name.');
+		});
+
+		await step(
+			'Public pages: the mark at the top; no axe violations in light and dark',
+			async () => {
+				const [item] = server.sql('SELECT token FROM publications');
+				const [book] = server.sql(
+					"SELECT b.id FROM books b JOIN works w ON w.id = b.work_id WHERE w.title = 'A Wizard of Earthsea'"
+				);
+				const found = [];
+				// Public pages follow only the system's scheme, so dark needs its own browser.
+				for (const dark of [false, true]) {
+					const pb = dark ? await openBrowser({ dark: true }) : b;
+					try {
+						for (const [w, h] of [
+							[1440, 900],
+							[390, 844]
+						]) {
+							await pb.page.setViewport({ width: w, height: h });
+							for (const path of [
+								'/u/rri',
+								`/s/${item.token}`,
+								`/s/${item.token}/${book.id}`,
+								'/u/nobody'
+							]) {
+								await pb.page.goto(server.base + path);
+								const first = await pb.page.$eval('main > :first-child', (e) => [
+									e.className,
+									e.getAttribute('href'),
+									e.textContent.trim()
+								]);
+								if (first.join() !== 'brand,/,mau') throw new Error(`${path}: ${first}`);
+								for (const v of await pb.axe())
+									found.push(`${dark ? 'dark' : 'light'} ${w}px ${path}: ${v}`);
+							}
+						}
+					} finally {
+						if (dark) await pb.browser.close();
+					}
+				}
+				if (found.length) throw new Error(found.join('\n        '));
+			}
+		);
 
 		await step('Unknown addresses show the Page not found card', async () => {
 			await go('/no/such/page', 'Page not found');
@@ -209,7 +270,7 @@ export async function run() {
 			['/settings/two-factor', 'Two-factor · mau'],
 			['/settings/sessions', 'Sessions · mau'],
 			['/settings/recovery', 'Recovery codes · mau'],
-			['/settings/sharing', 'Sharing · mau'],
+			['/settings/publishing', 'Publishing · mau'],
 			['/settings/google-books', 'Google Books · mau'],
 			['/settings/import', 'Import & export · mau'],
 			['/settings/admin/users', 'Users · mau'],
@@ -223,7 +284,9 @@ export async function run() {
 		await step('Every page loads with its tab title and no console errors', async () => {
 			const before = b.errors.length;
 			for (const [path, title] of pages) {
-				await go(path);
+				// Until the page's own code and styles are in: the title comes
+				// from the address first, and leaving mid-load aborts them.
+				await page.goto(server.base + path, { waitUntil: 'networkidle0' });
 				// Pages set their title once loaded; a busy machine can take a while.
 				const end = Date.now() + 5000;
 				let seen = await page.title();
@@ -246,8 +309,9 @@ export async function run() {
 				]) {
 					await page.setViewport({ width: w, height: h });
 					for (const [path] of pages.slice(0, 7)) {
-						await go(path);
-						await sleep(700);
+						// Rendered, not just a fixed wait: a busy machine is slower.
+						await page.goto(server.base + path, { waitUntil: 'networkidle0' });
+						await page.waitForSelector('main h1');
 						for (const v of await b.axe()) found.push(`${theme} ${w}px ${path}: ${v}`);
 					}
 				}

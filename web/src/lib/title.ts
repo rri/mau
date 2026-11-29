@@ -11,7 +11,7 @@ const PAGES: Record<string, string> = {
 	'/settings/two-factor': 'Two-factor',
 	'/settings/sessions': 'Sessions',
 	'/settings/recovery': 'Recovery codes',
-	'/settings/sharing': 'Sharing',
+	'/settings/publishing': 'Publishing',
 	'/settings/google-books': 'Google Books',
 	'/settings/import': 'Import & export',
 	'/settings/invites': 'Invites',

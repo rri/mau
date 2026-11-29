@@ -91,12 +91,16 @@ export async function startServer() {
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Headless Firefox with one page, collecting console errors. */
-export async function openBrowser() {
+/** Headless Firefox with one page, collecting console errors. With `dark`,
+ *  pages see `prefers-color-scheme: dark` (the server-rendered public pages
+ *  follow only that; the app also has its own setting). */
+export async function openBrowser({ dark = false } = {}) {
 	const browser = await puppeteer.launch({
 		browser: 'firefox',
 		executablePath: FIREFOX,
-		headless: true
+		headless: true,
+		// 0: dark, 1: light.
+		extraPrefsFirefox: { 'layout.css.prefers-color-scheme.content-override': dark ? 0 : 1 }
 	});
 	const page = await browser.newPage();
 	await page.setViewport({ width: 420, height: 900 });
@@ -106,7 +110,8 @@ export async function openBrowser() {
 	});
 	page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 
-	const text = () => page.evaluate(() => document.body.innerText);
+	// Empty while a new page is loading (no body yet), rather than failing.
+	const text = () => page.evaluate(() => document.body?.innerText ?? '');
 	const shot = (name) => page.screenshot({ path: join(OUT, `${name}.png`) });
 	return {
 		browser,

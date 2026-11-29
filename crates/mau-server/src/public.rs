@@ -1,6 +1,7 @@
 //! Public pages, rendered on the server so they work without JavaScript and
 //! can be indexed: a user's profile (`/u/<username>`) listing everything they
-//! publish, and each published item's own page (`/s/<token>`).
+//! publish, each published item's own page (`/s/<token>`), and each of its
+//! books (`/s/<token>/<book>`).
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -21,31 +22,67 @@ struct Owner {
     bio: String,
 }
 
-struct ShareRow {
+/// A published item.
+#[derive(sqlx::FromRow)]
+struct Published {
+    user_id: String,
     kind: String,
     tag: Option<String>,
     include_ratings: bool,
+    include_notes: bool,
     token: String,
 }
 
 struct Item {
+    id: String,
     title: String,
     authors: String,
     cover: Option<String>,
-    rating: i64,
-    finished_on: Option<String>,
-    pos: i64,
-    total: i64,
-    percent: bool,
+    status: Status,
+    /// None when the item doesn't publish ratings; Some(0) when unrated.
+    rating: Option<i64>,
+    /// None when the item doesn't publish notes; Some("") when there are none.
+    notes: Option<String>,
+}
+
+/// Where a book stands, as the public may see it: pages only for books
+/// being read, as on the profile.
+enum Status {
+    NotStarted,
+    Paused,
+    Reading { pos: i64, total: i64, percent: bool },
+    Finished(Option<String>),
+}
+
+impl Status {
+    fn text(&self) -> String {
+        match self {
+            Status::NotStarted => "Not started".into(),
+            Status::Paused => "Paused".into(),
+            Status::Reading {
+                pos, percent: true, ..
+            } => format!("Reading · {pos}%"),
+            Status::Reading { pos, total, .. } => format!("Reading · page {pos} of {total}"),
+            Status::Finished(Some(d)) if d != crate::importer::UNKNOWN_DATE => {
+                format!("Finished · {}", month_year(d))
+            }
+            Status::Finished(_) => "Finished".into(),
+        }
+    }
+
+    /// How far along, for the progress strip: only while reading.
+    fn progress(&self) -> Option<i64> {
+        match self {
+            Status::Reading { pos, total, .. } if *total > 0 => Some(100 * pos / total),
+            _ => None,
+        }
+    }
 }
 
 fn month_year(date: &str) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    if date == crate::importer::UNKNOWN_DATE {
-        return "Date unknown".into();
-    }
     let m: usize = date.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
     format!(
         "{} {}",
@@ -54,7 +91,7 @@ fn month_year(date: &str) -> String {
     )
 }
 
-fn title_of(s: &ShareRow) -> String {
+fn title_of(s: &Published) -> String {
     match s.kind.as_str() {
         "finished" => "Finished".into(),
         "active" => "Currently reading".into(),
@@ -63,15 +100,17 @@ fn title_of(s: &ShareRow) -> String {
     }
 }
 
-/// The books in a share, in display order.
-async fn items(state: &AppState, owner: &str, s: &ShareRow) -> sqlx::Result<Vec<Item>> {
+/// The books in a published item, in display order. Ratings and notes come
+/// only when the item publishes them.
+async fn items(state: &AppState, s: &Published) -> sqlx::Result<Vec<Item>> {
+    let owner = s.user_id.as_str();
     // Each book with its latest reading.
-    let rows: Vec<(String, Option<String>, Option<String>, Option<String>, Option<String>, i64, Option<String>, Option<i64>, Option<i64>, i64, bool, String, Option<String>)> =
+    let rows: Vec<(String, Option<String>, Option<String>, Option<String>, Option<String>, i64, Option<String>, Option<i64>, Option<i64>, i64, bool, String, Option<String>, String, Option<String>)> =
         sqlx::query_as(
             "SELECT w.title, b.title_override, b.authors_override,
                     COALESCE(b.cover_override, w.cover),
                     (SELECT group_concat(name, ', ') FROM (SELECT name FROM work_people p WHERE p.work_id = w.id AND p.role = 'author' ORDER BY position)),
-                    b.rating, r.finished_on, r.pos, r.total, b.added_at, b.active, b.id, r.unit
+                    b.rating, r.finished_on, r.pos, r.total, b.added_at, b.active, b.id, r.unit, b.notes, b.rank
              FROM books b JOIN works w ON w.id = b.work_id
              LEFT JOIN readings r ON r.id = (SELECT MAX(id) FROM readings x WHERE x.book_id = b.id AND x.deleted = 0)
              WHERE b.user_id = ? AND b.deleted = 0",
@@ -91,7 +130,8 @@ async fn items(state: &AppState, owner: &str, s: &ShareRow) -> sqlx::Result<Vec<
         }
         None => vec![],
     };
-    let mut list: Vec<(Item, bool, i64)> = rows
+    // (item, added at, rank)
+    let mut list: Vec<(Item, i64, Option<String>)> = rows
         .into_iter()
         .filter(|r| match s.kind.as_str() {
             "finished" => r.6.is_some(),
@@ -105,26 +145,39 @@ async fn items(state: &AppState, owner: &str, s: &ShareRow) -> sqlx::Result<Vec<
                     .map(|a| a.join(", "))
                     .or(r.4)
                     .unwrap_or_default();
-            (
-                Item {
-                    title: r.1.unwrap_or(r.0),
-                    authors,
-                    cover: r.3,
-                    rating: if s.include_ratings { r.5 } else { 0 },
-                    finished_on: r.6,
-                    pos: r.7.unwrap_or(0),
+            let status = match (&r.6, r.7, r.10) {
+                (Some(_), _, _) => Status::Finished(r.6.clone()),
+                (None, Some(pos), true) => Status::Reading {
+                    pos,
                     total: r.8.unwrap_or(0),
                     percent: r.12.as_deref() == Some("percent"),
                 },
-                r.10,
+                (None, Some(_), false) => Status::Paused,
+                (None, None, _) => Status::NotStarted,
+            };
+            (
+                Item {
+                    id: r.11,
+                    title: r.1.unwrap_or(r.0),
+                    authors,
+                    cover: r.3,
+                    status,
+                    rating: s.include_ratings.then_some(r.5),
+                    notes: s.include_notes.then(|| r.13.trim().to_owned()),
+                },
                 r.9,
+                r.14,
             )
         })
         .collect();
     match s.kind.as_str() {
-        "finished" => list.sort_by(|a, b| b.0.finished_on.cmp(&a.0.finished_on)),
-        "active" => {}
-        _ => list.sort_by_key(|x| std::cmp::Reverse(x.2)),
+        "finished" => list.sort_by(|a, b| match (&b.0.status, &a.0.status) {
+            (Status::Finished(x), Status::Finished(y)) => x.cmp(y),
+            _ => std::cmp::Ordering::Equal,
+        }),
+        // The reader's own order, as on their Reading page.
+        "active" => list.sort_by(|a, b| a.2.cmp(&b.2)),
+        _ => list.sort_by_key(|x| std::cmp::Reverse(x.1)),
     }
     Ok(list.into_iter().map(|(i, _, _)| i).collect())
 }
@@ -134,7 +187,7 @@ const STYLE: &str = r#"
 @media (prefers-color-scheme:dark){:root{--bg:#0a0f0d;--surface:#131a17;--ink:#e9f0ec;--muted:#95a59e;--line:#25302b;--accent:#34d399;color-scheme:dark}}
 *{box-sizing:border-box}html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:15px/1.5 'Instrument Sans',system-ui,sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
-main{max-width:720px;min-height:100vh;margin:0 auto;padding:36px 24px 0;display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--line);border-right:1px solid var(--line)}
+main{max-width:720px;min-height:100vh;margin:0 auto;padding:20px 24px 0;display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--line);border-right:1px solid var(--line)}
 a{color:var(--accent)}
 .head h1{margin:0;font-size:30px;font-weight:600;letter-spacing:-.02em;line-height:1.1;text-wrap:balance}
 .user{margin-top:5px;font-size:14px;color:var(--muted);letter-spacing:.01em}
@@ -150,8 +203,8 @@ section{margin-top:32px;padding-top:20px;border-top:1px solid var(--line)}
 h2{margin:0 0 14px;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);display:flex;justify-content:space-between;align-items:baseline}
 h2 a{font-size:14px;letter-spacing:0;text-transform:none;font-weight:500}
 .shelf{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px 16px;list-style:none;margin:0;padding:0}
-.shelf.cut .bk:nth-child(n+10){display:none}
-@media(min-width:560px){.shelf{grid-template-columns:repeat(5,minmax(0,1fr))}.shelf.cut .bk:nth-child(n+10){display:grid}}
+.shelf.cut li:nth-child(n+10){display:none}
+@media(min-width:560px){.shelf{grid-template-columns:repeat(5,minmax(0,1fr))}.shelf.cut li:nth-child(n+10){display:block}}
 @media(min-width:560px){.bio{text-align:justify}}
 .bk{display:grid;align-content:start;gap:6px;font-size:13.5px}
 .cover{aspect-ratio:2/3;border-radius:5px;box-shadow:0 1px 2px rgb(0 0 0/.18),0 0 0 1px rgb(0 0 0/.06);overflow:hidden;display:grid;place-items:center;text-align:center;padding:8px;font-weight:700;font-size:12px;line-height:1.2;text-transform:uppercase;color:#f3f6f4}
@@ -159,12 +212,30 @@ h2 a{font-size:14px;letter-spacing:0;text-transform:none;font-weight:500}
 .cover.img{padding:0}
 .t{font-weight:600;line-height:1.3;letter-spacing:-.01em}
 .d{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
-.stars{color:var(--accent);letter-spacing:1px}
-.reading{display:grid;grid-template-columns:52px minmax(0,1fr);gap:14px;align-items:center;margin-bottom:14px}
-.bar{height:4px;border-radius:99px;background:var(--line);overflow:hidden;margin-top:7px}
-.bar span{display:block;height:100%;border-radius:99px;background:var(--accent)}
+.stars{color:var(--accent);letter-spacing:2px;font-size:18px}
+a.bk{color:inherit;text-decoration:none;border-radius:6px}
+@media (hover:hover){a.bk:hover .t{text-decoration:underline;text-underline-offset:2px}}
+a.bk:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.strip{height:4px;border-radius:99px;overflow:hidden;margin-top:2px}
+.strip.on{background:var(--line)}
+.strip span{display:block;height:100%;border-radius:99px;background:var(--accent)}
 .empty{color:var(--muted);padding:30px 0}
-.shared{margin:48px 0 0;font-size:13.5px;color:var(--muted)}
+.brand{display:flex;align-items:center;gap:10px;width:max-content;margin:0 0 28px;color:var(--ink);text-decoration:none;border-radius:8px}
+.brand img{display:block;width:34px;height:34px}
+.brand span{font:400 42px/1 'Pinyon Script','Snell Roundhand','Apple Chancery',cursive;padding:0 .12em 6px 0}
+@media (hover:hover){.brand:hover span{color:var(--accent)}}
+.brand:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.trail{display:flex;flex-wrap:wrap;gap:4px 8px;margin:0 0 18px;padding:0;list-style:none;font-size:14px;color:var(--muted)}
+.trail li+li::before{content:"›";margin-right:8px}
+.trail a{text-underline-offset:2px}
+.trail [aria-current]{color:var(--ink);font-weight:600}
+@media(max-width:599px){.trail li{display:none}.trail li:nth-last-child(2){display:block}.trail li:nth-last-child(2)::before{content:"‹"}}
+.book{display:grid;grid-template-columns:120px minmax(0,1fr);gap:20px;align-items:start}
+.book .cover{font-size:13px}
+@media(max-width:420px){.book{grid-template-columns:96px minmax(0,1fr);gap:16px}}
+.fact p{margin:0}
+.none{color:var(--muted)}
+.note{max-width:62ch;font-size:15px;line-height:1.6;white-space:pre-line;overflow-wrap:break-word}
 .site-footer{display:flex;justify-content:center;align-items:center;gap:4px 12px;margin:auto -24px 0;padding:52px 16px 20px;font-size:clamp(12px,3.2vw,13.5px);white-space:nowrap;color:var(--muted)}
 .site-footer a{color:var(--muted);text-underline-offset:3px}
 @media (hover:hover){.site-footer a:hover{color:var(--ink)}}
@@ -178,34 +249,35 @@ fn hue(s: &str) -> u32 {
     })
 }
 
+/// A book's cover, hidden from screen readers: the title is always beside
+/// it, and a generated cover would say it twice.
 fn cover(i: &Item) -> Markup {
     match &i.cover {
         Some(hash) => {
-            html! { div.cover.img { img src=(format!("/covers/{hash}-m.jpg")) alt="" loading="lazy"; } }
+            html! { div.cover.img aria-hidden="true" { img src=(format!("/covers/{hash}-m.jpg")) alt="" loading="lazy"; } }
         }
         None => {
-            html! { div.cover style=(format!("background:hsl({} 42% 30%)", hue(&i.title))) { (i.title) } }
+            html! { div.cover aria-hidden="true" style=(format!("background:hsl({} 42% 30%)", hue(&i.title))) { (i.title) } }
         }
     }
 }
 
-fn stars(n: i64) -> Markup {
-    html! { @if n > 0 { " · " span.stars aria-label=(format!("{n} stars")) { ("★".repeat(n as usize)) } } }
-}
-
-/// Covers in full rows. `cut`: a profile preview with more to see, so a
-/// part row is left out on phones.
-fn shelf(list: &[Item], cut: bool) -> Markup {
+/// Covers in full rows, each opening its book's page. `cut`: a profile
+/// preview with more to see, so a part row is left out on phones. The
+/// progress strip's space is always kept, so titles line up.
+fn shelf(s: &Published, list: &[Item], cut: bool) -> Markup {
     html! {
         ul.shelf.cut[cut] {
             @for i in list {
-                li.bk {
-                    (cover(i))
-                    span.t { (i.title) }
-                    span.d {
-                        (i.authors)
-                        @if let Some(f) = &i.finished_on { br; (month_year(f)) }
-                        (stars(i.rating))
+                li {
+                    a.bk href=(format!("/s/{}/{}", s.token, i.id)) {
+                        (cover(i))
+                        @let progress = i.status.progress();
+                        div.strip.on[progress.is_some()] {
+                            @if let Some(p) = progress { span style=(format!("width:{p}%")) {} }
+                        }
+                        span.t { (i.title) }
+                        span.d { (i.authors) br; (i.status.text()) }
                     }
                 }
             }
@@ -213,53 +285,52 @@ fn shelf(list: &[Item], cut: bool) -> Markup {
     }
 }
 
-fn reading_list(list: &[Item]) -> Markup {
-    html! {
-        @for i in list {
-            div.reading {
-                (cover(i))
-                div {
-                    div.t { (i.title) }
-                    @if i.percent {
-                        div.d { (i.authors) " · " (i.pos) "%" }
-                    } @else {
-                        div.d { (i.authors) " · page " (i.pos) " of " (i.total) }
-                    }
-                    div.bar { span style=(format!("width:{}%", if i.total > 0 { 100 * i.pos / i.total } else { 0 })) {} }
-                }
-            }
-        }
-    }
-}
-
-/// One shared list. On the profile each list has a heading (and a link to
-/// the whole list when it's cut short); on a share's own page the page title
-/// already names it.
-fn section(s: &ShareRow, list: &[Item], limit: Option<usize>, heading: bool) -> Markup {
+/// One published list, always as covers. On the profile each list has a
+/// heading and a link to the whole list; on an item's own page the page
+/// title already names it.
+fn section(s: &Published, list: &[Item], limit: Option<usize>, heading: bool) -> Markup {
     let shown = limit.map_or(list, |n| &list[..list.len().min(n)]);
     html! {
         section {
             @if heading {
                 h2 {
                     span { (title_of(s)) }
-                    @if shown.len() < list.len() {
-                        a href=(format!("/s/{}", s.token)) { "See all " (list.len()) }
-                    }
+                    a href=(format!("/s/{}", s.token)) { "See all " (list.len()) }
                 }
             }
             @if list.is_empty() {
                 p.empty { "Nothing here yet." }
-            } @else if s.kind == "active" {
-                (reading_list(shown))
             } @else {
-                (shelf(shown, shown.len() < list.len()))
+                (shelf(s, shown, shown.len() < list.len()))
             }
         }
     }
 }
 
-fn page(title: &str, description: &str, body: Markup, public_url: &str) -> Markup {
+/// A book's rating: five stars, the chosen ones filled; or why there's none.
+fn rating(r: Option<i64>) -> Markup {
+    match r {
+        Some(n @ 1..=5) => html! {
+            p.stars role="img" aria-label=(format!("{n} of 5 stars")) {
+                ("★".repeat(n as usize)) ("☆".repeat(5 - n as usize))
+            }
+        },
+        Some(_) => html! { p.none { "Not rated" } },
+        None => html! { p.none { "Not published" } },
+    }
+}
+
+fn notes(n: &Option<String>) -> Markup {
+    match n.as_deref() {
+        Some("") => html! { p.none { "No notes" } },
+        Some(t) => html! { p.note { (t) } },
+        None => html! { p.none { "Not published" } },
+    }
+}
+
+fn page(title: &str, description: &str, body: Markup) -> Markup {
     let font = crate::web::asset_path("instrument-sans-latin-wght-normal");
+    let script = crate::web::asset_path("pinyon-script-latin-400-normal");
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -275,12 +346,20 @@ fn page(title: &str, description: &str, body: Markup, public_url: &str) -> Marku
                     link rel="preload" href=(f) as="font" type="font/woff2" crossorigin;
                     style { (PreEscaped(format!("@font-face{{font-family:'Instrument Sans';font-style:normal;font-weight:400 700;font-display:swap;src:url({f}) format('woff2')}}"))) }
                 }
+                @if let Some(f) = &script {
+                    link rel="preload" href=(f) as="font" type="font/woff2" crossorigin;
+                    style { (PreEscaped(format!("@font-face{{font-family:'Pinyon Script';font-style:normal;font-weight:400;font-display:swap;src:url({f}) format('woff2')}}"))) }
+                }
                 style { (PreEscaped(STYLE)) }
             }
             body {
                 main {
+                    // The instance's front page, as on every public page.
+                    a.brand href="/" {
+                        img src="/icon.svg" alt="" width="34" height="34";
+                        span { "mau" }
+                    }
                     (body)
-                    p.shared { "Shared from " a href=(format!("{public_url}/signin")) { "mau" } }
                     // The same footer as every page of the app (web/src/lib/components/Footer.svelte).
                     footer.site-footer {
                         a href="https://github.com/rri/mau" rel="noopener" { "github.com/rri/mau" }
@@ -302,19 +381,20 @@ fn html_response(status: StatusCode, m: Markup) -> Response {
     );
     h.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=60"),
+        // Checked on every view: hiding notes, a new link or unpublishing
+        // must not leave the old page in a cache.
+        HeaderValue::from_static("no-cache"),
     );
     res
 }
 
-fn not_found(public_url: &str) -> Response {
+fn not_found() -> Response {
     html_response(
         StatusCode::NOT_FOUND,
         page(
             "Not found · mau",
             "",
-            html! { div.head { h1 { "Nothing here" } p.user { "This page doesn't exist, or is no longer shared." } } },
-            public_url,
+            html! { div.head { h1 { "Nothing here" } p.user { "This page doesn't exist, or is no longer published." } } },
         ),
     )
 }
@@ -334,21 +414,13 @@ async fn owner_by_name(state: &AppState, username: &str) -> sqlx::Result<Option<
     }))
 }
 
-async fn shares_of(state: &AppState, user_id: &str) -> sqlx::Result<Vec<ShareRow>> {
-    let rows: Vec<(String, Option<String>, bool, String)> =
-        sqlx::query_as("SELECT kind, tag, include_ratings, token FROM shares WHERE user_id = ? ORDER BY created_at")
-            .bind(user_id)
-            .fetch_all(&state.db)
-            .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(kind, tag, include_ratings, token)| ShareRow {
-            kind,
-            tag,
-            include_ratings,
-            token,
-        })
-        .collect())
+async fn published_by(state: &AppState, user_id: &str) -> sqlx::Result<Vec<Published>> {
+    sqlx::query_as(
+        "SELECT user_id, kind, tag, include_ratings, include_notes, token FROM publications WHERE user_id = ? ORDER BY created_at",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await
 }
 
 fn escape(s: &str, out: &mut String) {
@@ -465,19 +537,18 @@ pub async fn profile(
     State(state): State<AppState>,
     Path(username): Path<String>,
 ) -> ApiResult<Response> {
-    let url = &state.config.public_url;
     let Some(owner) = owner_by_name(&state, &username).await? else {
-        return Ok(not_found(url));
+        return Ok(not_found());
     };
-    let shares = shares_of(&state, &owner.id).await?;
+    let published = published_by(&state, &owner.id).await?;
     // Until something is published, the profile doesn't exist publicly, so
     // names and bios can't be looked up.
-    if shares.is_empty() {
-        return Ok(not_found(url));
+    if published.is_empty() {
+        return Ok(not_found());
     }
     let mut sections = Vec::new();
-    for s in &shares {
-        let list = items(&state, &owner.id, s).await?;
+    for s in &published {
+        let list = items(&state, s).await?;
         sections.push(section(s, &list, Some(PREVIEW), true));
     }
     let body = html! {
@@ -494,42 +565,16 @@ pub async fn profile(
             &format!("{} (@{}) · mau", owner.display_name, owner.username),
             &description,
             body,
-            url,
         ),
     ))
 }
 
 /// `GET /s/<token>`
-pub async fn share(
-    State(state): State<AppState>,
-    Path(token): Path<String>,
-) -> ApiResult<Response> {
-    let url = &state.config.public_url;
-    let row: Option<(String, String, Option<String>, bool, String)> = sqlx::query_as(
-        "SELECT user_id, kind, tag, include_ratings, token FROM shares WHERE token = ?",
-    )
-    .bind(&token)
-    .fetch_optional(&state.db)
-    .await?;
-    let Some((user_id, kind, tag, include_ratings, token)) = row else {
-        return Ok(not_found(url));
+pub async fn item(State(state): State<AppState>, Path(token): Path<String>) -> ApiResult<Response> {
+    let Some((s, username, display_name)) = published(&state, &token).await? else {
+        return Ok(not_found());
     };
-    let owner: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT username, display_name, bio FROM users WHERE id = ? AND suspended = 0",
-    )
-    .bind(&user_id)
-    .fetch_optional(&state.db)
-    .await?;
-    let Some((username, display_name, bio)) = owner else {
-        return Ok(not_found(url));
-    };
-    let s = ShareRow {
-        kind,
-        tag,
-        include_ratings,
-        token,
-    };
-    let list = items(&state, &user_id, &s).await?;
+    let list = items(&state, &s).await?;
     let title = format!("{} · {display_name}", title_of(&s));
     let body = html! {
         div.head {
@@ -538,16 +583,85 @@ pub async fn share(
         }
         (section(&s, &list, None, false))
     };
-    let _ = bio;
     Ok(html_response(
         StatusCode::OK,
         page(
             &format!("{title} · mau"),
             &format!("{} books", list.len()),
             body,
-            url,
         ),
     ))
+}
+
+/// `GET /s/<token>/<book>`: one book of a published item, with its status,
+/// and its rating and notes as far as the item publishes them. Every part is
+/// always there, saying so when there's nothing to show.
+pub async fn book(
+    State(state): State<AppState>,
+    Path((token, book_id)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let Some((s, username, display_name)) = published(&state, &token).await? else {
+        return Ok(not_found());
+    };
+    // Only the item's own books: anything else is as good as unknown.
+    let Some(b) = items(&state, &s)
+        .await?
+        .into_iter()
+        .find(|i| i.id == book_id)
+    else {
+        return Ok(not_found());
+    };
+    let body = html! {
+        nav aria-label="Breadcrumb" {
+            ol.trail {
+                li { a href=(format!("/u/{username}")) { (display_name) } }
+                li { a href=(format!("/s/{}", s.token)) { (title_of(&s)) } }
+                li { span aria-current="page" { (b.title) } }
+            }
+        }
+        div.book {
+            (cover(&b))
+            div.head {
+                h1 { (b.title) }
+                div.user { (b.authors) }
+            }
+        }
+        section.fact { h2 { "Status" } p { (b.status.text()) } }
+        section.fact { h2 { "Rating" } (rating(b.rating)) }
+        section.fact { h2 { "Notes" } (notes(&b.notes)) }
+    };
+    Ok(html_response(
+        StatusCode::OK,
+        page(
+            &format!("{} · {display_name} · mau", b.title),
+            &format!(
+                "{} by {}, from {display_name}'s books on mau",
+                b.title, b.authors
+            ),
+            body,
+        ),
+    ))
+}
+
+/// A published item by its link, with its owner's username and display
+/// name; none when there's no such link or the owner is suspended.
+async fn published(
+    state: &AppState,
+    token: &str,
+) -> sqlx::Result<Option<(Published, String, String)>> {
+    let s: Option<Published> = sqlx::query_as(
+        "SELECT user_id, kind, tag, include_ratings, include_notes, token FROM publications WHERE token = ?",
+    )
+    .bind(token)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(s) = s else { return Ok(None) };
+    let owner: Option<(String, String)> =
+        sqlx::query_as("SELECT username, display_name FROM users WHERE id = ? AND suspended = 0")
+            .bind(&s.user_id)
+            .fetch_optional(&state.db)
+            .await?;
+    Ok(owner.map(|(u, d)| (s, u, d)))
 }
 
 #[cfg(test)]
@@ -555,10 +669,53 @@ mod tests {
     use crate::app_tests::TestApp;
     use serde_json::json;
 
+    /// Inserts test data written here, nothing from outside.
+    async fn sql(app: &TestApp, q: String) {
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+    }
+
+    /// A book with its latest reading: `finished` on a date, `active` with a
+    /// position, or neither.
+    async fn add_book(app: &TestApp, uid: &str, id: &str, title: &str, extra: &str) {
+        sql(
+            app,
+            format!(
+                "INSERT INTO works (id, title, created_at, seq) VALUES ('w-{id}', '{title}', 0, 0)"
+            ),
+        )
+        .await;
+        sql(app, format!("INSERT INTO books (id, user_id, work_id, rank, added_at, seq) VALUES ('{id}', '{uid}', 'w-{id}', 'V', 0, 0)")).await;
+        if !extra.is_empty() {
+            sql(app, format!("UPDATE books SET {extra} WHERE id = '{id}'")).await;
+        }
+    }
+
+    async fn reading(
+        app: &TestApp,
+        uid: &str,
+        book: &str,
+        finished: Option<&str>,
+        pos: i64,
+        total: i64,
+    ) {
+        let f = finished.map_or("NULL".into(), |d| format!("'{d}'"));
+        sql(app, format!("INSERT INTO readings (id, book_id, user_id, started_on, finished_on, total, pos, seq) VALUES ('r-{book}', '{book}', '{uid}', '2026-10-01', {f}, {total}, {pos}, 0)")).await;
+    }
+
+    async fn publish(app: &TestApp, cookie: &str, body: serde_json::Value) -> String {
+        let (status, item) = app.post("/api/publications", body, Some(cookie)).await;
+        assert_eq!(status, 200, "{item}");
+        item["token"].as_str().unwrap().to_string()
+    }
+
+    /// PUB-01
     #[tokio::test]
     async fn profile_lists_published_items_only() {
         let app = TestApp::new().await;
-        let (_, cookie) = app.user("rri", false).await;
+        let (uid, cookie) = app.user("rri", false).await;
         sqlx::query("UPDATE users SET display_name = 'R. Reader', bio = 'Slow reader.'")
             .execute(&app.state.db)
             .await
@@ -567,94 +724,207 @@ mod tests {
         let html = get_html(&app, "/u/rri").await;
         assert!(html.contains("Nothing here"));
         assert!(!html.contains("Slow reader."));
-        // Unknown user.
         assert!(get_html(&app, "/u/nobody").await.contains("Nothing here"));
 
-        // Publish finished books with ratings.
-        let (status, share) = app
-            .post(
-                "/api/shares",
-                json!({"kind": "finished", "include_ratings": true}),
-                Some(&cookie),
-            )
-            .await;
-        assert_eq!(status, 200, "{share}");
-        sqlx::query(
-            "INSERT INTO works (id, title, created_at, seq) VALUES ('w', 'Piranesi', 0, 0)",
+        add_book(
+            &app,
+            &uid,
+            "b",
+            "Piranesi",
+            "rating = 4, notes = 'Statues.'",
         )
-        .execute(&app.state.db)
-        .await
-        .unwrap();
-        let uid: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'rri'")
-            .fetch_one(&app.state.db)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO books (id, user_id, work_id, rank, rating, added_at, seq) VALUES ('b', ?, 'w', 'V', 4, 0, 0)")
-            .bind(&uid)
-            .execute(&app.state.db)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO readings (id, book_id, user_id, started_on, finished_on, total, pos, seq) VALUES ('r', 'b', ?, '2026-10-01', '2026-10-20', 245, 245, 0)")
-            .bind(&uid)
-            .execute(&app.state.db)
-            .await
-            .unwrap();
+        .await;
+        reading(&app, &uid, "b", Some("2026-10-20"), 245, 245).await;
+        let token = publish(
+            &app,
+            &cookie,
+            json!({"kind": "finished", "include_ratings": true, "include_notes": true}),
+        )
+        .await;
         let html = get_html(&app, "/u/rri").await;
+        assert!(html.contains("Slow reader."));
         assert!(html.contains("Piranesi"));
-        assert!(html.contains("Oct 2026"));
-        assert!(html.contains("★★★★"));
-        let page = get_html(&app, &format!("/s/{}", share["token"].as_str().unwrap())).await;
+        assert!(html.contains("Finished · Oct 2026"));
+        // Ratings and notes live on the book's own page, never the profile.
+        assert!(!html.contains('★'));
+        assert!(!html.contains("Statues."));
+        assert!(html.contains(&format!("href=\"/s/{token}/b\"")));
+        let page = get_html(&app, &format!("/s/{token}")).await;
         assert!(page.contains("Piranesi"));
         assert!(!page.contains("Slow reader."));
     }
 
+    /// PUB-01, PUB-02: every item is the same gallery, whatever it holds.
     #[tokio::test]
-    async fn profile_previews_fill_whole_rows_and_show_percent() {
+    async fn one_gallery_for_every_item_with_status_on_each_book() {
         let app = TestApp::new().await;
         let (uid, cookie) = app.user("rri", false).await;
-        for kind in ["finished", "active"] {
-            let (status, _) = app
-                .post(
-                    "/api/shares",
-                    json!({ "kind": kind, "include_ratings": false }),
-                    Some(&cookie),
-                )
-                .await;
-            assert_eq!(status, 200);
-        }
-        let sql = |q: String| {
-            let db = app.state.db.clone();
-            async move {
-                // Test data written here, nothing from outside.
-                sqlx::query(sqlx::AssertSqlSafe(q))
-                    .execute(&db)
-                    .await
-                    .unwrap();
-            }
-        };
         for i in 0..12 {
-            sql(format!(
-                "INSERT INTO works (id, title, created_at, seq) VALUES ('w{i}', 'Book {i}', 0, 0)"
-            ))
-            .await;
-            sql(format!("INSERT INTO books (id, user_id, work_id, rank, added_at, seq) VALUES ('b{i}', '{uid}', 'w{i}', 'V', 0, 0)")).await;
-            sql(format!("INSERT INTO readings (id, book_id, user_id, started_on, finished_on, total, pos, seq) VALUES ('r{i}', 'b{i}', '{uid}', '2026-10-01', '2026-10-20', 100, 100, 0)")).await;
+            add_book(&app, &uid, &format!("b{i}"), &format!("Book {i}"), "").await;
+            reading(&app, &uid, &format!("b{i}"), Some("2026-10-20"), 100, 100).await;
         }
+        add_book(&app, &uid, "bp", "Percent Book", "active = 1, rank = 'B'").await;
+        reading(&app, &uid, "bp", None, 42, 100).await;
         sql(
-            "INSERT INTO works (id, title, created_at, seq) VALUES ('wp', 'Percent Book', 0, 0)"
-                .into(),
+            &app,
+            "UPDATE readings SET unit = 'percent' WHERE id = 'r-bp'".into(),
         )
         .await;
-        sql(format!("INSERT INTO books (id, user_id, work_id, rank, active, added_at, seq) VALUES ('bp', '{uid}', 'wp', 'V', 1, 0, 0)")).await;
-        sql(format!("INSERT INTO readings (id, book_id, user_id, started_on, unit, total, pos, seq) VALUES ('rp', 'bp', '{uid}', '2026-10-01', 'percent', 100, 42, 0)")).await;
-
+        add_book(&app, &uid, "bq", "Paged Book", "active = 1, rank = 'A'").await;
+        reading(&app, &uid, "bq", None, 140, 304).await;
+        add_book(&app, &uid, "bz", "Paused Book", "").await;
+        reading(&app, &uid, "bz", None, 50, 300).await;
+        add_book(&app, &uid, "bn", "New Book", "").await;
+        let mut catalog = String::new();
+        for kind in ["finished", "active", "catalog"] {
+            catalog = publish(
+                &app,
+                &cookie,
+                json!({"kind": kind, "include_ratings": false, "include_notes": kind == "active"}),
+            )
+            .await;
+        }
         let html = get_html(&app, "/u/rri").await;
-        // Ten covers (two rows of five), marked as cut short, and the link.
-        assert_eq!(html.matches("<li class=\"bk\"").count(), 10, "{html}");
+        // Ten finished covers (two rows of five), marked as cut short, and
+        // every section links to its whole list, short or not.
         assert!(html.contains("<ul class=\"shelf cut\""));
         assert!(html.contains("See all 12"));
-        assert!(html.contains(" · 42%"));
-        assert!(!html.contains("page 42 of 100"));
+        assert!(html.contains("See all 2"));
+        assert!(html.contains("See all 16"));
+        // Currently reading is covers too, in the reader's order, with the
+        // progress strip; notes make no difference to the layout.
+        assert_eq!(html.matches("<ul class=\"shelf").count(), 3);
+        assert!(!html.contains("class=\"reading"));
+        let paged = html.find("Reading · page 140 of 304").unwrap();
+        let percent = html.find("Reading · 42%").unwrap();
+        assert!(paged < percent, "rank A before B");
+        assert!(html.contains("<div class=\"strip on\"><span style=\"width:46%\">"));
+        // Pages only while reading; the rest say where they stand.
+        let all = get_html(&app, &format!("/s/{catalog}")).await;
+        assert!(all.contains("Paused<"));
+        assert!(!all.contains("page 50 of 300"));
+        assert!(all.contains("Not started<"));
+        assert!(all.contains("Reading · page 140 of 304"));
+        // Strips keep their space on every tile.
+        assert_eq!(
+            html.matches("class=\"strip").count(),
+            html.matches("class=\"bk\"").count()
+        );
+    }
+
+    /// PUB-04: a book's page always has its status, rating and notes, saying
+    /// so when there's nothing to show.
+    #[tokio::test]
+    async fn a_books_page_shows_rating_and_notes_as_far_as_published() {
+        let app = TestApp::new().await;
+        let (uid, cookie) = app.user("rri", false).await;
+        add_book(
+            &app,
+            &uid,
+            "b",
+            "Piranesi",
+            "rating = 4, notes = 'The House is kind.\n<b>Tides</b>'",
+        )
+        .await;
+        reading(&app, &uid, "b", Some("2026-10-20"), 245, 245).await;
+        add_book(&app, &uid, "u", "Unrated", "").await;
+        reading(&app, &uid, "u", Some("2026-09-01"), 10, 10).await;
+        let (_, item) = app
+            .post(
+                "/api/publications",
+                json!({"kind": "finished", "include_ratings": false, "include_notes": false}),
+                Some(&cookie),
+            )
+            .await;
+        let token = item["token"].as_str().unwrap();
+        let id = item["id"].as_str().unwrap();
+
+        // Neither published: both say so; nothing leaks.
+        let html = get_html(&app, &format!("/s/{token}/b")).await;
+        assert!(html.contains("<h1>Piranesi</h1>"));
+        assert!(html.contains("<div class=\"cover\" aria-hidden=\"true\""));
+        assert!(html.contains("Finished · Oct 2026"));
+        assert_eq!(html.matches("<h2>").count(), 3, "status, rating, notes");
+        assert_eq!(html.matches("Not published").count(), 2);
+        assert!(!html.contains('★'));
+        assert!(!html.contains("The House is kind."));
+        // The trail leads back to the owner and the item.
+        assert!(html.contains("<a href=\"/u/rri\">rri</a>"));
+        assert!(html.contains(&format!("<a href=\"/s/{token}\">Finished</a>")));
+        assert!(html.contains("<span aria-current=\"page\">Piranesi</span>"));
+
+        app.request(
+            "PATCH",
+            &format!("/api/publications/{id}"),
+            Some(json!({"include_ratings": true, "include_notes": true})),
+            Some(&cookie),
+        )
+        .await;
+        let html = get_html(&app, &format!("/s/{token}/b")).await;
+        assert!(
+            html.contains("aria-label=\"4 of 5 stars\">★★★★☆</p>"),
+            "{html}"
+        );
+        // Escaped, line breaks kept by CSS.
+        assert!(
+            html.contains("<p class=\"note\">The House is kind.\n&lt;b&gt;Tides&lt;/b&gt;</p>")
+        );
+        assert!(!html.contains("Not published"));
+        // Published but empty: said plainly, in the same places.
+        let html = get_html(&app, &format!("/s/{token}/u")).await;
+        assert!(html.contains("Not rated"));
+        assert!(html.contains("No notes"));
+        // The item's gallery is unchanged by any of this.
+        let gallery = get_html(&app, &format!("/s/{token}")).await;
+        assert!(!gallery.contains('★'));
+        assert!(!gallery.contains("The House is kind."));
+
+        // Hidden again: gone at once.
+        app.request(
+            "PATCH",
+            &format!("/api/publications/{id}"),
+            Some(json!({"include_notes": false})),
+            Some(&cookie),
+        )
+        .await;
+        assert!(
+            !get_html(&app, &format!("/s/{token}/b"))
+                .await
+                .contains("The House is kind.")
+        );
+    }
+
+    /// PUB-03
+    #[tokio::test]
+    async fn every_public_page_starts_with_the_brand() {
+        let app = TestApp::new().await;
+        let (uid, cookie) = app.user("rri", false).await;
+        add_book(&app, &uid, "b", "Piranesi", "").await;
+        reading(&app, &uid, "b", Some("2026-10-20"), 245, 245).await;
+        let token = publish(
+            &app,
+            &cookie,
+            json!({"kind": "finished", "include_ratings": false, "include_notes": false}),
+        )
+        .await;
+        for path in [
+            "/u/rri".to_string(),
+            format!("/s/{token}"),
+            format!("/s/{token}/b"),
+            "/u/nobody".into(),
+        ] {
+            let (headers, html) = get_page(&app, &path).await;
+            // Never kept stale: what's hidden or unpublished goes at once.
+            assert_eq!(headers["cache-control"], "no-cache");
+            let brand = html.find("<a class=\"brand\" href=\"/\">").expect("brand");
+            assert!(
+                brand < html.find("<h1>").unwrap(),
+                "{path}: the brand comes first"
+            );
+            assert!(html.contains("src=\"/icon.svg\""));
+            assert!(!html.contains("Shared from"));
+            assert!(html.contains("or is no longer published") == path.contains("nobody"));
+        }
     }
 
     #[test]
@@ -675,6 +945,10 @@ mod tests {
     }
 
     async fn get_html(app: &TestApp, path: &str) -> String {
+        get_page(app, path).await.1
+    }
+
+    async fn get_page(app: &TestApp, path: &str) -> (axum::http::HeaderMap, String) {
         use axum::body::Body;
         use axum::http::Request;
         use http_body_util::BodyExt;
@@ -683,6 +957,8 @@ mod tests {
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await
             .unwrap();
-        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+        let headers = res.headers().clone();
+        let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+        (headers, String::from_utf8(body).unwrap())
     }
 }

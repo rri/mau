@@ -1516,3 +1516,88 @@ in one call.
   error instead.
 - An invalid `isbn` inside a `catalog` reference is now a 400; it used to
   be ignored.
+
+## Publishing, not sharing (2026-11-29)
+
+Asked by the user, as phase 0 of co-owned libraries: "sharing" there will
+mean co-owning a library with specific people, so what was called Sharing
+(read-only public pages) is now Publishing.
+
+- **A clean rename, no compatibility kept** (the user's call): Settings ›
+  Publishing at `/settings/publishing` (`/settings/sharing` is simply not
+  found), **Publish something**, "What to publish", **Unpublish**, "N
+  published" / "Nothing published" on the Settings index, "…or is no longer
+  published" on the not-found page. The API follows: `/api/v1/publications`
+  (and `/api/publications` for the app), scopes `publishing:read` and
+  `publishing:write`, types `Publication`, `NewPublication`,
+  `PublicationUpdate`, the `publications` table and `publishing.rs`.
+  Creating now requires `include_notes` like `include_ratings`. Item links
+  stay `/s/<token>`: they're already out in the world, and the letter
+  needn't mean anything.
+- **Migration 12 renames the scopes already granted** in `oauth_grants` and
+  `api_tokens`. Stored scopes that are no longer known are dropped when
+  read (and a grant's whole list fails to parse), so without it every
+  connected app and token would quietly lose publishing.
+- **One of each kind (and tag) per person is now a unique index.** The
+  old check-then-insert let two quick requests both through; the migration
+  keeps the first of any such pair, and a duplicate answers 409 `exists`
+  from the index itself.
+- **The intro is two sentences**, in the tone of the other settings pages:
+  private until published; public at its own link and the profile, and
+  indexable. "Your profile doesn't exist publicly until…" went: it's a
+  detail of how it works, not something to decide on. The form's repeated
+  "Anyone can view it…" went too. The form starts afresh (Finished books,
+  nothing ticked) each time it opens, so a choice made for one item never
+  carries over to the next, notes least of all.
+- **Notes can be published,** per item like ratings, off by default.
+- **One gallery, and a page per book** (the user's call, after a first
+  version switched an item to a list when it had notes, and showed
+  currently reading as rows): every item, on the profile and its own page,
+  is the same cover grid, so what's published never changes the layout.
+  Each tile opens `/s/<token>/<book>`, which shows the book's status, rating
+  and notes. The pages are rendered on the server without JavaScript, so a
+  page rather than a pop-up: it works everywhere, can be linked to, and
+  long notes have room. A book's page answers only for the item's own books,
+  so an item's link can't be used to reach any other.
+- **Nothing disappears for being empty** (the user's rule: no hunting for
+  what isn't there). A book's page always has Status, Rating and Notes,
+  saying "Not rated", "No notes" or "Not published" (when the item leaves
+  them out) in muted text; every tile has a status line ("Reading · page X
+  of Y", "Paused", "Not started", "Finished · month") and keeps the progress
+  strip's space; every profile section links "See all N", short or not;
+  the Settings form always says where ratings and notes show. Paused and Not
+  started are new on the public pages: before, unfinished books other than
+  those being read said nothing at all. Pages still show only while
+  reading.
+- Currently reading now follows the reader's own order (it came in whatever
+  order the database returned).
+- **An app needs notes:read to publish notes** (creating or changing an item
+  with `include_notes: true`). Otherwise an app allowed publishing:write but
+  not notes could publish someone's notes and read them from the public
+  page.
+- **Public pages are sent `no-cache`** (they were `public, max-age=60`).
+  With notes publishable, hiding them, a new link or unpublishing must take
+  effect at once, not after a minute in someone's cache; the pages are
+  cheap to render.
+- **"Shared from mau" at the foot became the mark at the top:** the icon
+  (34px) and "mau" in Pinyon Script (42px), at the top left of every public
+  page, linking to the instance's front page (it used to link to sign-in).
+  The icon, not the full logo: the two cats blur at 34px, and the icon's
+  single Bengal reads clearly, with its amber edge showing in dark mode
+  too (the logo needed an extra ring there).
+  Pinyon is the app's own build of the font, found like Instrument Sans;
+  `asset_path` now returns the WOFF2 file only, since Pinyon also ships a
+  WOFF.
+- The connect-an-app screen's note became "Your notes are private: only you
+  see them, unless you publish them."
+- **Tests:** the migration (scopes renamed, duplicates dropped, the index
+  holds) against a database migrated to 11; one gallery for every item,
+  with each status and the strip's space; a book's page with every
+  section in each case (published, empty, not published), escaped, gone
+  once hidden, and only for the item's own books; the mark and `no-cache`
+  on every public page; the notes scope rule through the API;
+  the form starting afresh and the server's "already published"; and in
+  Firefox, notes end to end from a gallery tile, plus axe on the public
+  pages (a book's page included) in light and dark
+  at two widths (a dark scheme for them needed `openBrowser({ dark })`,
+  since they follow only the system's).

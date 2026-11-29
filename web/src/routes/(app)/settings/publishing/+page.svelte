@@ -1,41 +1,53 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { del, get, patch, post } from '#lib/api/client.ts';
-	import type { Share } from '#lib/api/generated/Share.ts';
+	import type { NewPublication } from '#lib/api/generated/NewPublication.ts';
+	import type { Publication } from '#lib/api/generated/Publication.ts';
+	import type { PublicationUpdate } from '#lib/api/generated/PublicationUpdate.ts';
 	import { auth } from '#lib/auth.svelte.ts';
 	import { liveBooks } from '#lib/derive.ts';
 	import { library } from '#lib/library.svelte.ts';
 	import { toasts } from '#lib/toast.svelte.ts';
 	import PageHead from '#lib/components/PageHead.svelte';
 
-	let shares = $state<Share[]>([]);
+	let published = $state<Publication[]>([]);
 	let loaded = $state(false);
 	let error = $state('');
 	let creating = $state(false);
 	let kind = $state('finished');
 	let tag = $state('');
 	let ratings = $state(false);
+	let notes = $state(false);
 
 	const tags = $derived(
 		[...new Set(liveBooks(library.view).flatMap((b) => b.tags))].sort((a, b) => a.localeCompare(b))
 	);
-	// A tag share starts on the first tag, so what's shown is what's sent.
+	// A tag starts on the first tag, so what's shown is what's sent.
 	$effect(() => {
 		if (kind === 'tag' && !tags.includes(tag)) tag = tags[0] ?? '';
 	});
 	const profileUrl = `${location.origin}/u/${auth.me?.username}`;
-	const label = (s: Share) =>
-		s.kind === 'finished'
+	const label = (p: Publication) =>
+		p.kind === 'finished'
 			? 'Finished books'
-			: s.kind === 'active'
+			: p.kind === 'active'
 				? 'Currently reading'
-				: s.kind === 'catalog'
+				: p.kind === 'catalog'
 					? 'Whole catalog'
-					: `#${s.tag}`;
+					: `#${p.tag}`;
+
+	const includes = (p: Publication) =>
+		p.include_ratings && p.include_notes
+			? 'Includes ratings and notes'
+			: p.include_ratings
+				? 'Includes ratings'
+				: p.include_notes
+					? 'Includes notes'
+					: 'No ratings or notes';
 
 	async function load() {
 		try {
-			shares = await get<Share[]>('/shares');
+			published = await get<Publication[]>('/publications');
 		} catch (e) {
 			error = (e as Error).message;
 		} finally {
@@ -44,11 +56,25 @@
 	}
 	onMount(load);
 
+	/** Each new item starts from the defaults: private extras off. */
+	function startCreating() {
+		kind = 'finished';
+		ratings = false;
+		notes = false;
+		error = '';
+		creating = true;
+	}
+
 	async function create(e: SubmitEvent) {
 		e.preventDefault();
 		error = '';
 		try {
-			await post('/shares', { kind, tag: kind === 'tag' ? tag : null, include_ratings: ratings });
+			await post('/publications', {
+				kind,
+				tag: kind === 'tag' ? tag : null,
+				include_ratings: ratings,
+				include_notes: notes
+			} satisfies NewPublication);
 			creating = false;
 			toasts.show('Published');
 			load();
@@ -66,10 +92,10 @@
 		}
 	}
 
-	async function update(s: Share, body: object, message: string) {
+	async function update(p: Publication, body: Partial<PublicationUpdate>, message: string) {
 		error = '';
 		try {
-			await patch(`/shares/${s.id}`, body);
+			await patch(`/publications/${p.id}`, body);
 			toasts.show(message);
 			load();
 		} catch (e) {
@@ -77,11 +103,11 @@
 		}
 	}
 
-	async function remove(s: Share) {
+	async function remove(p: Publication) {
 		error = '';
 		try {
-			await del(`/shares/${s.id}`);
-			toasts.show(`Stopped sharing ${label(s)}`);
+			await del(`/publications/${p.id}`);
+			toasts.show(`Unpublished ${label(p)}`);
 			load();
 		} catch (e) {
 			error = (e as Error).message;
@@ -89,63 +115,72 @@
 	}
 </script>
 
-<PageHead title="Sharing" />
+<PageHead title="Publishing" />
 
 <div class="sec">
 	<p class="help">
-		Everything is private unless you publish it here. Published items are public: they're listed on
-		your profile at
+		Your books are private unless you publish them here. Anyone can see what you publish, at its own
+		link and on your profile at
 		<a class="link" href="/u/{auth.me?.username}" target="_blank" rel="noopener"
 			>{profileUrl.replace(/^https?:\/\//, '')}</a
-		>, each has its own link, and search engines may index them. Notes are never shared. Until you
-		publish something, your profile doesn't exist publicly.
+		>, and search engines may index it.
 	</p>
 	<div class="cards">
-		{#each shares as s (s.id)}
+		{#each published as p (p.id)}
 			<div class="card">
 				<div class="top">
-					<span class="name">{label(s)}</span><span class="pill warn">Public</span>
+					<span class="name">{label(p)}</span><span class="pill warn">Public</span>
 				</div>
 				<div class="meta">
-					{s.include_ratings ? 'Includes ratings' : 'No ratings'} ·
-					<span class="mono">/s/{s.token}</span>
+					{includes(p)} ·
+					<span class="mono">/s/{p.token}</span>
 				</div>
 				<div class="acts">
 					<button
 						class="btn sm"
 						type="button"
-						onclick={() => copy(`${location.origin}/s/${s.token}`)}>Copy link</button
+						onclick={() => copy(`${location.origin}/s/${p.token}`)}>Copy link</button
 					>
 					<button
 						class="btn sm"
 						type="button"
 						onclick={() =>
 							update(
-								s,
-								{ include_ratings: !s.include_ratings },
-								s.include_ratings ? 'Ratings hidden' : 'Ratings shown'
-							)}>{s.include_ratings ? 'Hide ratings' : 'Show ratings'}</button
+								p,
+								{ include_ratings: !p.include_ratings },
+								p.include_ratings ? 'Ratings hidden' : 'Ratings shown'
+							)}>{p.include_ratings ? 'Hide ratings' : 'Show ratings'}</button
 					>
 					<button
 						class="btn sm"
 						type="button"
 						onclick={() =>
-							update(s, { new_link: true }, 'New link made. The old link no longer works.')}
+							update(
+								p,
+								{ include_notes: !p.include_notes },
+								p.include_notes ? 'Notes hidden' : 'Notes shown'
+							)}>{p.include_notes ? 'Hide notes' : 'Show notes'}</button
+					>
+					<button
+						class="btn sm"
+						type="button"
+						onclick={() =>
+							update(p, { new_link: true }, 'New link made. The old link no longer works.')}
 						>Make a new link</button
 					>
-					<button class="btn sm danger-ghost" type="button" onclick={() => remove(s)}
-						>Stop sharing</button
+					<button class="btn sm danger-ghost" type="button" onclick={() => remove(p)}
+						>Unpublish</button
 					>
 				</div>
 			</div>
 		{:else}
-			{#if loaded && !error}<p class="help">You're not sharing anything.</p>{/if}
+			{#if loaded && !error}<p class="help">Nothing published yet.</p>{/if}
 		{/each}
 	</div>
 	{#if creating}
 		<form class="card" onsubmit={create}>
 			<label class="field"
-				>What to share<select bind:value={kind}>
+				>What to publish<select bind:value={kind}>
 					<option value="finished">Finished books</option>
 					<option value="active">Currently reading</option>
 					<option value="tag" disabled={!tags.length}
@@ -161,10 +196,11 @@
 					></label
 				>
 			{/if}
-			<p class="help">Anyone can view it, no sign-in needed. It appears on your public profile.</p>
 			<label class="check"
 				><input type="checkbox" bind:checked={ratings} /> Include my ratings</label
 			>
+			<label class="check"><input type="checkbox" bind:checked={notes} /> Include my notes</label>
+			<p class="help">Ratings and notes show on each book's own page.</p>
 			<div class="row-end">
 				<button class="btn" type="button" onclick={() => (creating = false)}>Cancel</button>
 				<button class="btn primary" type="submit" disabled={kind === 'tag' && !tag}>Publish</button>
@@ -172,9 +208,7 @@
 		</form>
 	{:else}
 		<div class="row-end">
-			<button class="btn primary" type="button" onclick={() => (creating = true)}
-				>Share something</button
-			>
+			<button class="btn primary" type="button" onclick={startCreating}>Publish something</button>
 		</div>
 	{/if}
 	{#if error}<p class="error" role="alert">{error}</p>{/if}

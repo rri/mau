@@ -99,7 +99,7 @@ const ALL: &[&str] = &[
     "notes:write",
     "copies:write",
     "catalog:search",
-    "shares:write",
+    "publishing:write",
 ];
 
 #[tokio::test]
@@ -1470,9 +1470,9 @@ async fn every_endpoint_refuses_a_token_without_its_scope() {
     let r = api(
         &app,
         "POST",
-        "/api/v1/shares",
+        "/api/v1/publications",
         &t,
-        Some(json!({"kind": "finished", "include_ratings": false})),
+        Some(json!({"kind": "finished", "include_ratings": false, "include_notes": false})),
     )
     .await;
     let share = r.body["id"].as_str().unwrap().to_string();
@@ -1542,20 +1542,25 @@ async fn every_endpoint_refuses_a_token_without_its_scope() {
             None,
             "catalog:search",
         ),
-        ("GET", b("/api/v1/shares"), None, "shares:read"),
+        ("GET", b("/api/v1/publications"), None, "publishing:read"),
         (
             "POST",
-            b("/api/v1/shares"),
-            Some(json!({"kind": "active", "include_ratings": false})),
-            "shares:write",
+            b("/api/v1/publications"),
+            Some(json!({"kind": "active", "include_ratings": false, "include_notes": false})),
+            "publishing:write",
         ),
         (
             "PATCH",
-            b("/api/v1/shares/{s}"),
+            b("/api/v1/publications/{s}"),
             Some(json!({"new_link": true})),
-            "shares:write",
+            "publishing:write",
         ),
-        ("DELETE", b("/api/v1/shares/{s}"), None, "shares:write"),
+        (
+            "DELETE",
+            b("/api/v1/publications/{s}"),
+            None,
+            "publishing:write",
+        ),
     ];
     // A token with every other scope: each request is refused for its own.
     for (m, p, body, needed) in &table {
@@ -1957,15 +1962,15 @@ async fn catalog_search_and_adding_a_result() {
 }
 
 #[tokio::test]
-async fn shares_through_the_api() {
+async fn publishing_through_the_api() {
     let app = TestApp::new().await;
     let (cookie, t, _, _) = library_with_one_book(&app).await;
     let r = api(
         &app,
         "POST",
-        "/api/v1/shares",
+        "/api/v1/publications",
         &t,
-        Some(json!({"kind": "catalog", "include_ratings": true})),
+        Some(json!({"kind": "catalog", "include_ratings": true, "include_notes": false})),
     )
     .await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
@@ -1974,52 +1979,97 @@ async fn shares_through_the_api() {
     let r = api(
         &app,
         "POST",
-        "/api/v1/shares",
+        "/api/v1/publications",
         &t,
-        Some(json!({"kind": "catalog", "include_ratings": false})),
+        Some(json!({"kind": "catalog", "include_ratings": false, "include_notes": false})),
     )
     .await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     let r = api(
         &app,
         "POST",
-        "/api/v1/shares",
+        "/api/v1/publications",
         &t,
-        Some(json!({"kind": "everything", "include_ratings": false})),
+        Some(json!({"kind": "everything", "include_ratings": false, "include_notes": false})),
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     let r = api(
         &app,
         "PATCH",
-        &format!("/api/v1/shares/{id}"),
+        &format!("/api/v1/publications/{id}"),
         &t,
         Some(json!({"new_link": true, "include_ratings": false})),
     )
     .await;
     assert_ne!(r.body["token"], link);
     assert_eq!(r.body["include_ratings"], false);
-    let reader = pat(&app, &cookie, &["shares:read"]).await;
-    let r = api(&app, "GET", "/api/v1/shares", &reader, None).await;
+    let reader = pat(&app, &cookie, &["publishing:read"]).await;
+    let r = api(&app, "GET", "/api/v1/publications", &reader, None).await;
     assert_eq!(r.body.as_array().unwrap().len(), 1);
-    // The app's change shows in Settings › Sharing too.
-    let (_, shares) = app.get("/api/shares", Some(&cookie)).await;
-    assert_eq!(shares[0]["kind"], "catalog");
-    // Another reader's share: not found, and untouched.
-    let (_, other) = app.user("juno", false).await;
-    let o = pat(&app, &other, &["shares:write"]).await;
+    // Publishing notes needs a token that can read them: the public page
+    // would show them to the app.
+    let publisher = pat(&app, &cookie, &["publishing:write"]).await;
+    for (method, path, body) in [
+        (
+            "POST",
+            "/api/v1/publications".to_string(),
+            json!({"kind": "active", "include_ratings": false, "include_notes": true}),
+        ),
+        (
+            "PATCH",
+            format!("/api/v1/publications/{id}"),
+            json!({"include_notes": true}),
+        ),
+    ] {
+        let r = api(&app, method, &path, &publisher, Some(body)).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {}", r.text);
+        assert_eq!(r.body["error"], "insufficient_scope");
+    }
     let r = api(
         &app,
         "PATCH",
-        &format!("/api/v1/shares/{id}"),
+        &format!("/api/v1/publications/{id}"),
+        &publisher,
+        Some(json!({"include_notes": false})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let noter = pat(&app, &cookie, &["publishing:write", "notes:read"]).await;
+    let r = api(
+        &app,
+        "PATCH",
+        &format!("/api/v1/publications/{id}"),
+        &noter,
+        Some(json!({"include_notes": true})),
+    )
+    .await;
+    assert_eq!(r.body["include_notes"], true, "{}", r.text);
+    // The app's change shows in Settings › Publishing too.
+    let (_, published) = app.get("/api/publications", Some(&cookie)).await;
+    assert_eq!(published[0]["kind"], "catalog");
+    // Another reader's share: not found, and untouched.
+    let (_, other) = app.user("juno", false).await;
+    let o = pat(&app, &other, &["publishing:write"]).await;
+    let r = api(
+        &app,
+        "PATCH",
+        &format!("/api/v1/publications/{id}"),
         &o,
         Some(json!({"new_link": true})),
     )
     .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
-    api(&app, "DELETE", &format!("/api/v1/shares/{id}"), &o, None).await;
+    api(
+        &app,
+        "DELETE",
+        &format!("/api/v1/publications/{id}"),
+        &o,
+        None,
+    )
+    .await;
     assert_eq!(
-        api(&app, "GET", "/api/v1/shares", &reader, None)
+        api(&app, "GET", "/api/v1/publications", &reader, None)
             .await
             .body
             .as_array()
@@ -2027,9 +2077,18 @@ async fn shares_through_the_api() {
             .len(),
         1
     );
-    api(&app, "DELETE", &format!("/api/v1/shares/{id}"), &t, None).await;
+    api(
+        &app,
+        "DELETE",
+        &format!("/api/v1/publications/{id}"),
+        &t,
+        None,
+    )
+    .await;
     assert_eq!(
-        api(&app, "GET", "/api/v1/shares", &reader, None).await.body,
+        api(&app, "GET", "/api/v1/publications", &reader, None)
+            .await
+            .body,
         json!([])
     );
 }

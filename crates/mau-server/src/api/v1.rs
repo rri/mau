@@ -44,8 +44,14 @@ pub fn routes() -> Router<AppState> {
         .route("/books/{id}/finish", post(finish))
         .route("/books/{id}/progress", post(progress))
         .route("/catalog/search", get(search))
-        .route("/shares", get(shares_list).post(shares_create))
-        .route("/shares/{id}", patch(shares_update).delete(shares_delete))
+        .route(
+            "/publications",
+            get(publications_list).post(publications_create),
+        )
+        .route(
+            "/publications/{id}",
+            patch(publications_update).delete(publications_delete),
+        )
         .fallback(not_found)
 }
 
@@ -1484,7 +1490,7 @@ async fn progress(
 }
 
 // ---------------------------------------------------------------------------
-// Catalog search and shares: the app's own handlers, as the token's user
+// Catalog search and publishing: the app's own handlers, as the token's user
 // (a session that never confirmed a password).
 
 #[derive(Deserialize)]
@@ -1508,45 +1514,54 @@ async fn search(
     )
 }
 
-async fn shares_list(State(state): State<AppState>, auth: TokenAuth) -> ApiResult<Response> {
-    auth.require("shares:read")?;
-    Ok(crate::shares::list(State(state), Authed(auth.session()))
-        .await?
-        .into_response())
-}
-
-async fn shares_create(
-    State(state): State<AppState>,
-    auth: TokenAuth,
-    Json(req): Json<crate::shares::NewShare>,
-) -> ApiResult<Response> {
-    auth.require("shares:write")?;
-    let r = crate::shares::create(State(state), Authed(auth.session()), Json(req)).await?;
-    Ok((StatusCode::CREATED, r).into_response())
-}
-
-async fn shares_update(
-    State(state): State<AppState>,
-    auth: TokenAuth,
-    Path(id): Path<String>,
-    Json(req): Json<crate::shares::ShareUpdate>,
-) -> ApiResult<Response> {
-    auth.require("shares:write")?;
+async fn publications_list(State(state): State<AppState>, auth: TokenAuth) -> ApiResult<Response> {
+    auth.require("publishing:read")?;
     Ok(
-        crate::shares::update(State(state), Authed(auth.session()), Path(id), Json(req))
+        crate::publishing::list(State(state), Authed(auth.session()))
             .await?
             .into_response(),
     )
 }
 
-async fn shares_delete(
+async fn publications_create(
+    State(state): State<AppState>,
+    auth: TokenAuth,
+    Json(req): Json<crate::publishing::NewPublication>,
+) -> ApiResult<Response> {
+    auth.require("publishing:write")?;
+    // Publishing notes shows them to anyone, the app included.
+    if req.include_notes {
+        auth.require("notes:read")?;
+    }
+    let r = crate::publishing::create(State(state), Authed(auth.session()), Json(req)).await?;
+    Ok((StatusCode::CREATED, r).into_response())
+}
+
+async fn publications_update(
+    State(state): State<AppState>,
+    auth: TokenAuth,
+    Path(id): Path<String>,
+    Json(req): Json<crate::publishing::PublicationUpdate>,
+) -> ApiResult<Response> {
+    auth.require("publishing:write")?;
+    if req.include_notes == Some(true) {
+        auth.require("notes:read")?;
+    }
+    Ok(
+        crate::publishing::update(State(state), Authed(auth.session()), Path(id), Json(req))
+            .await?
+            .into_response(),
+    )
+}
+
+async fn publications_delete(
     State(state): State<AppState>,
     auth: TokenAuth,
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
-    auth.require("shares:write")?;
+    auth.require("publishing:write")?;
     Ok(
-        crate::shares::delete(State(state), Authed(auth.session()), Path(id))
+        crate::publishing::delete(State(state), Authed(auth.session()), Path(id))
             .await?
             .into_response(),
     )

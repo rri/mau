@@ -3,14 +3,14 @@
 	import { get } from '#lib/api/client.ts';
 	import type { RecoveryStatus } from '#lib/api/generated/RecoveryStatus.ts';
 	import type { Invites } from '#lib/api/generated/Invites.ts';
-	import type { Share } from '#lib/api/generated/Share.ts';
+	import type { Publication } from '#lib/api/generated/Publication.ts';
 	import { auth } from '#lib/auth.svelte.ts';
 	import { library } from '#lib/library.svelte.ts';
 	import { modal } from '#lib/modal.ts';
 	import { signOut } from '#lib/signout.ts';
 
 	let codesLeft = $state<number | null>(null);
-	let shares = $state<number | null>(null);
+	let published = $state<number | null>(null);
 	let canInvite = $state(false);
 	let confirmSignOut = $state(false);
 
@@ -18,8 +18,8 @@
 		get<RecoveryStatus>('/recovery-codes')
 			.then((r) => (codesLeft = r.left))
 			.catch(() => {});
-		get<Share[]>('/shares')
-			.then((s) => (shares = s.length))
+		get<Publication[]>('/publications')
+			.then((p) => (published = p.length))
 			.catch(() => {});
 		if (!auth.me?.is_admin)
 			get<Invites>('/invites')
@@ -52,9 +52,9 @@
 			value: codesLeft === null ? '' : codesLeft === 0 ? 'None left' : `${codesLeft} of 10 left`
 		},
 		{
-			href: '/settings/sharing',
-			label: 'Sharing',
-			value: shares === null ? '' : shares ? `${shares} shared` : 'Nothing shared'
+			href: '/settings/publishing',
+			label: 'Publishing',
+			value: published === null ? '' : published ? `${published} published` : 'Nothing published'
 		},
 		{
 			href: '/settings/google-books',

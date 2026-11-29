@@ -55,7 +55,7 @@ describe('Connect an app', () => {
 		expect(screen.getByText(/calls itself “Reading Stats”/)).toBeInTheDocument();
 		expect(screen.getByText('READ')).toBeInTheDocument();
 		expect(screen.getByText('Private notes').closest('li')).toHaveClass('private');
-		expect(screen.getByText(/mau never shares them/)).toBeInTheDocument();
+		expect(screen.getByText(/only you see them, unless you publish them/)).toBeInTheDocument();
 		expect(screen.getByText(/Once you allow access, you'll be redirected to/)).toHaveTextContent(
 			'stats.example.com'
 		);

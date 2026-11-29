@@ -58,7 +58,7 @@ document disagree, this document wins.
 ### Usernames
 - 3–30 characters: a–z, 0–9, `_`, `-`. Case-insensitive. Reserved words blocked.
 - Changeable. The old name stays reserved for that user for 30 days. The old
-  profile address stops working immediately; per-item share links keep working.
+  profile address stops working immediately; links to published items keep working.
 
 ### Recovery
 - 10 single-use recovery codes, shown once at signup. Regenerating voids the
@@ -119,12 +119,12 @@ ways; underneath they're the same kind of access:
   (Books and tags), `books:write` (Books), `books:delete` (Removing books);
   `tags:write` (Tags); `reading:*` (Reading progress); `ratings:*` (Ratings);
   `notes:*` (Private notes); `copies:*` (Copies and locations);
-  `catalog:search` (Catalog search); `shares:*` (Sharing). READ holds the
+  `catalog:search` (Catalog search); `publishing:*` (Publishing). READ holds the
   `:read` scopes and catalog search; READ & MODIFY the rest. In full:
   `profile:read`; `books:read`, `books:write`, `books:delete`;
   `tags:write`; `reading:read`, `reading:write`; `ratings:read`/`:write`;
   `notes:read`/`:write`; `copies:read`/`:write`; `catalog:search`;
-  `shares:read`/`:write`. Changing something includes seeing it. Nothing about
+  `publishing:read`/`:write`. Changing something includes seeing it. Nothing about
   the account itself (password, two-factor, sessions, recovery codes, tokens,
   connected apps, the Google Books key), imports, invites, or admin can be
   reached with any token, an admin's included.
@@ -357,9 +357,11 @@ A list of sections, each its own page, then **Sign out**.
 - **Google Books:** the user's own API key. Saving runs one test search and
   refuses a key Google rejects; afterward only "Key ending in …1a2b" shows,
   with Replace and Remove. Never sent back to the browser; not in exports.
-- **Sharing:** finished books, currently active, a tag, or the whole catalog.
-  Each is Private (default) or Public. Ratings optional per item; notes never.
-  "Make a new link" breaks the old one. Sharing with specific people is postponed.
+- **Publishing:** finished books, currently active, a tag, or the whole
+  catalog, each at most once. Each is Private (default) or Public. Ratings
+  and notes optional per item; they show only on each book's own page,
+  never in a gallery (§9). "Make a new link" breaks the old one. Sharing a library
+  with specific people is planned as co-owned libraries.
 - **Access Tokens:** connected apps and personal access tokens (§2a).
 - **Import & export:** import from Goodreads (CSV), StoryGraph (CSV),
   LibraryThing (TSV/JSON), dinky.dev (JSON), or any CSV with column mapping
@@ -403,19 +405,38 @@ A list of sections, each its own page, then **Sign out**.
 
 ## 9. Public profile
 
+- Every public page (profile, an item's page, a book's page, "Nothing
+  here") starts with mau's mark at the top left: the 34px icon (the
+  favicon's Bengal, legible at that size) and "mau" in Pinyon Script,
+  linking to the instance's front page. Nothing else is branded.
+- **One gallery everywhere.** Every published item, on the profile and on
+  its own page, is cover rows (five across; three on phones), whatever it
+  holds and whether or not it publishes ratings or notes. Each tile: the
+  cover, a progress strip under it while the book is being read (its space
+  always kept, so titles line up), the title, the authors, and where the
+  book stands: "Reading · page X of Y" (or "Reading · 42%"), "Paused", "Not
+  started", "Finished · Oct 2026" (or "Finished" without a known date).
+  Pages only while reading. Ratings and notes never show in a gallery.
+  Each tile opens the book's page.
 - `/u/username`: display name, @username, bio, then a section per published
-  item. Cover rows (two full rows: up to 10, five across; on phones three
-  across, so 9 when there are more; with "See all N" when there are more) for
-  finished books, tags, and the whole library;
-  progress bars for currently active. Finish month and year; ratings if the
-  user chose; pages (or percent) only on active books. A "Shared from mau" line links to the instance, above the site footer (§10).
+  item, headed with its name and "See all N" (always, linking to the
+  item's page). Previews are two full rows: up to 10, or 9 on phones when
+  there are more. Currently reading follows the reader's own order. The
+  site footer (§10) closes the page.
 - Each published item also has its own link (`/s/token`), titled with the
   item's name ("Finished", "Currently reading", "Library", "#tag") and the
-  owner, with no second heading above the list. A suspended owner's pages show
-  "Nothing here". Shelf titles line up at the top of each row.
+  owner, with no second heading above the list. A suspended owner's pages
+  show "Nothing here". Shelf titles line up at the top of each row.
+- **A book's page** (`/s/token/book`, only for the item's own books;
+  anything else is "Nothing here"): the trail *owner* › *item* › *title*
+  (under 600px only "‹ *item*"), the cover, title and authors, then the
+  same three sections every time: **Status** (as on its tile), **Rating**
+  (five stars, the chosen ones filled; "Not rated"; or "Not published" when
+  the item leaves ratings out) and **Notes** (in full, line breaks kept;
+  "No notes"; or "Not published"). Nothing disappears for being empty.
 - Nothing published: the profile shows the same "not found" page as an
   unknown name, so names and bios can't be looked up.
-- Search engines may index profiles and shared pages.
+- Search engines may index profiles and published pages.
 
 ## 10. Visual design
 
@@ -435,8 +456,9 @@ A list of sections, each its own page, then **Sign out**.
   thin amber edge on the badge so it shows on dark tab bars
   (web/static/icon.svg), because the full logo blurs at small sizes. It's
   every icon: the browser tab, favicon.ico (16, 32, 48px), the installed
-  app's icons (192 and 512px), and, on a full navy square without the badge
-  edge, the maskable icon and the iPhone home-screen icon.
+  app's icons (192 and 512px), the 34px mark beside "mau" at the top of the
+  public pages (§9), and, on a full navy square without the badge edge, the
+  maskable icon and the iPhone home-screen icon.
 - Phones: a tab bar Home · Reading · Catalog · Settings floating above the
   bottom edge (at least 14px, more where the phone needs room for its home
   indicator), rounded, with tabs 62px tall; the current tab is tinted. It
@@ -448,7 +470,7 @@ A list of sections, each its own page, then **Sign out**.
 - Public pages use the same font and colors.
 - **Site footer**, the same on every page (the app's sections and pages,
   landing, sign-in and the other public pages, the error page, public
-  profiles and shares): a link to github.com/rri/mau · "Source code licensed
+  profiles and published items): a link to github.com/rri/mau · "Source code licensed
   under AGPL-3.0", centered in small muted text, at the foot of the page
   however short it is (above the phone tab bar's space).
 - Section titles (Reading, Catalog, Settings) sit at exactly the same height:
@@ -479,7 +501,7 @@ A list of sections, each its own page, then **Sign out**.
   position wins, and the overridden taps don't count in the calendar or
   "today" totals.
 - Features that need the server (catalog search, ISBN lookup, import, admin,
-  changing shares) show "Needs a connection" offline. Manual entry works
+  publishing) show "Needs a connection" offline. Manual entry works
   offline; the similar-title check runs on sync.
 
 ## 12. Technical stack
@@ -534,7 +556,8 @@ These came up while writing this document and haven't been decided explicitly:
 6. **Provider responses** are cached on the server for 30 days.
 7. **Placement:** time zone and appearance settings go in Account (neither
    was in the Settings mock).
-8. **Postponed:** sharing with specific people and lending.
+8. **Postponed:** lending. Sharing with specific people becomes co-owned
+   libraries (planned).
 
 ## 14. Behavior by page
 
@@ -611,7 +634,7 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | ID | Element | Behavior | Tests |
 |---|---|---|---|
 | AUTH-40 | Signed out | Goes to `/signin?next=/authorize/<request>` and comes back. | C |
-| AUTH-41 | Account, then scopes | Card titled "Connect an app": "*host* wants to use your mau account.", "Signed in as *name* @*username*", **Continue as *name***, **Use another account**. Then "Allow *host*?": the app's own name as "calls itself “…”" beside the address, "wants access to:", the scopes as chips under READ and READ & MODIFY (notes highlighted, with "Your notes are private: mau never shares them anywhere else."), "Once you allow access, you'll be redirected to *host*. You can disconnect it at any time in Settings › Access Tokens…", **Deny** and **Allow**, **Back**. Tab title "Connect an app · mau". | C, B |
+| AUTH-41 | Account, then scopes | Card titled "Connect an app": "*host* wants to use your mau account.", "Signed in as *name* @*username*", **Continue as *name***, **Use another account**. Then "Allow *host*?": the app's own name as "calls itself “…”" beside the address, "wants access to:", the scopes as chips under READ and READ & MODIFY (notes highlighted, with "Your notes are private: only you see them, unless you publish them."), "Once you allow access, you'll be redirected to *host*. You can disconnect it at any time in Settings › Access Tokens…", **Deny** and **Allow**, **Back**. Tab title "Connect an app · mau". | C, B |
 | AUTH-42 | Allow | Asks for the password (and code) unless confirmed in the last 10 minutes, then goes back to the app with `code`, `state` and `iss`. | C, A, B |
 | AUTH-43 | Deny | Goes back to the app with `error=access_denied`. | C, A |
 | AUTH-44 | Use another account | Signs out (deleting this device's copy) and signs in again with `next`. | C |
@@ -706,8 +729,8 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 
 | ID | Element | Behavior | Tests |
 |---|---|---|---|
-| SET-01 | Index | Rows with chevrons: *display name* (@username), Password, Two-factor (On/Off), Sessions, Recovery codes ("N of 10 left"), Sharing ("N shared"), Google Books (Own key/Off), Import & export, Access Tokens; admins: an Admin group (anchor `#admin`) with eight pages (Apps between Shared catalog and Audit log). | C |
-| SET-02 | Variants | Non-admins: no Admin group; **Invites** when they may invite or have pending invites. "None left" for zero codes; "Nothing shared". | C |
+| SET-01 | Index | Rows with chevrons: *display name* (@username), Password, Two-factor (On/Off), Sessions, Recovery codes ("N of 10 left"), Publishing ("N published"), Google Books (Own key/Off), Import & export, Access Tokens; admins: an Admin group (anchor `#admin`) with eight pages (Apps between Shared catalog and Audit log). | C |
+| SET-02 | Variants | Non-admins: no Admin group; **Invites** when they may invite or have pending invites. "None left" for zero codes; "Nothing published". | C |
 | SET-03 | Sign out | With unsynced changes, a dialog explains they'd be lost; otherwise (or "Sign out anyway") the session ends, this device's copy is deleted, and sign-in opens. | C, B |
 | SET-10 | Account | Trail Settings › Account; display name, bio (280 characters), username with rules, time zone (with "Use *device zone*" when they differ). | C |
 | SET-11 | Saving | Asks for confirmation when needed; a username change toasts that the old one stays reserved for 30 days; otherwise "Saved". | C, A |
@@ -723,9 +746,9 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | SET-31 | Failures | Failed actions show their message. | C |
 | SET-32 | Recovery codes | "N of 10 codes left" with a meter; "Only N left. Generate a new set soon." at 3 or fewer; "No codes left. Generate a new set now…" at 0; recovery activity with dates or "None." | C, A |
 | SET-33 | New codes | Confirm, then the codes once with **Copy all**; **Done** waits for "I've saved them". | C, A |
-| SET-40 | Sharing | The intro with the profile address; each share: name, Public, "Includes ratings/No ratings · /s/token", Copy link, Show/Hide ratings, Make a new link, Stop sharing. **Share something**: Finished books, Currently reading, A tag… (starts on the first tag), Whole catalog, Include my ratings. | C, A, B |
-| SET-41 | No tags | "A tag… (no tags yet)" can't be chosen; "You're not sharing anything." only after loading. | C |
-| SET-42 | Share actions | Each confirms with a toast; failures show their message. | C, A |
+| SET-40 | Publishing | `/settings/publishing`. The intro: "Your books are private unless you publish them here. Anyone can see what you publish, at its own link and on your profile at *address*, and search engines may index it." Each item: name, Public, "Includes ratings and notes" / "Includes ratings" / "Includes notes" / "No ratings or notes" · /s/token, Copy link, Show/Hide ratings, Show/Hide notes, Make a new link, Unpublish. **Publish something**: What to publish (Finished books, Currently reading, A tag… starting on the first tag, Whole catalog), Include my ratings, Include my notes, and always under them "Ratings and notes show on each book's own page."; it starts on Finished books with both unticked each time it opens. Publishing something already published: "That's already published." | C, A, B |
+| SET-41 | No tags | "A tag… (no tags yet)" can't be chosen; "Nothing published yet." only after loading. | C |
+| SET-42 | Publishing actions | Each confirms with a toast (Ratings/Notes shown or hidden, the new link, "Unpublished *name*"); failures show their message. | C, A |
 | SET-43 | Google Books | Explanation; a key field (Save key tests it first); then "Key ending in …abcd" with Remove and Replace…. | C, A |
 | SET-44 | Invites | Each link creates one account within 7 days and is shown once; pending invites with "Expires today/tomorrow/in N days" and Revoke; **Create invite link** when allowed. | C, A, B |
 | SET-45 | No permission | "You can't create more invites right now."; no empty message while loading. | C |
@@ -786,8 +809,10 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 
 | ID | Element | Behavior | Tests |
 |---|---|---|---|
-| PUB-01 | Profile `/u/name` | Display name, @username, bio, then each published item (§9). Nothing published, unknown, or suspended: "Nothing here" (404). | A, B |
-| PUB-02 | Share `/s/token` | §9. Ratings only when chosen; notes never; a new link retires the old one. | A, B |
+| PUB-01 | Profile `/u/name` | Display name, @username, bio, then each published item (§9) as a gallery with "See all N"; no ratings or notes. Nothing published, unknown, or suspended: "Nothing here" (404), "…or is no longer published". | A, B |
+| PUB-02 | Item `/s/token` | §9: the same gallery for every item, each tile with its status and a link to the book's page; a new link retires the old one. | A, B |
+| PUB-03 | Branding | Every public page starts with the icon and "mau" in Pinyon Script, linking to `/`; no "Shared from" line; sent `no-cache`. No axe violations in light and dark, phone and desktop. | A, B |
+| PUB-04 | Book `/s/token/book` | §9: trail, cover, title, authors; Status, Rating and Notes always, saying "Not rated", "No notes" or "Not published" when there's nothing to show (notes escaped, line breaks kept). Only the item's own books. | A, B |
 
 ### 14.14 Server responsibilities with no screen
 
@@ -799,7 +824,7 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | SRV-04 | Sync: field-level last-writer-wins, progress chains, tombstones, other users' rows untouchable, invalid batches rejected whole. | A, U |
 | SRV-05 | Exports contain only the reader's own books, notes included. | A |
 | SRV-10 | `/api/v1` takes bearer tokens only and the cookie API takes cookies only; no token reaches anything outside `/api/v1`, an admin's included. | A |
-| SRV-11 | Every `/api/v1` endpoint and field checks its scope (403 `insufficient_scope` with `WWW-Authenticate`); a book's `rating`, `notes`, `copies` and `reading` appear only with their read scopes; another reader's rows answer 404. | A |
+| SRV-11 | Every `/api/v1` endpoint and field checks its scope (403 `insufficient_scope` with `WWW-Authenticate`; publishing notes also needs notes:read); a book's `rating`, `notes`, `copies` and `reading` appear only with their read scopes; another reader's rows answer 404. | A |
 | SRV-16 | API books list their work's editions (books:read); a book can be added by ISBN (the shared catalog first, then the providers as a search asks them) and with a copy in the same request (copies:write), whose edition defaults to the ISBN's. A copy's edition must be one of its book's (shared or the reader's own): the API refuses another; sync stores it as an unknown edition. | A |
 | SRV-12 | API writes become the app's own sync operations (server clock, same validation and conflict rules) and reach devices with their next sync; reading actions follow §4 (start/resume/re-read, pause, finish, progress that finishes at the total). | A |
 | SRV-13 | CORS: `/api/v1`, `/oauth/token`, `/oauth/revoke` and the discovery document allow any origin without credentials, errors included; the cookie API sends no CORS headers and keeps its origin check. | A |
@@ -808,12 +833,12 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 
 ## 15. Verification
 
-| Layer | Where | Runs with | Count (2026-11-25) |
+| Layer | Where | Runs with | Count (2026-11-29) |
 |---|---|---|---|
 | U: unit | `web/src/lib/*.spec.ts`, `*.svelte.test.ts` for runes modules; Rust `#[test]` | `npx vitest run`, `cargo test` | part of the counts below |
-| C: page and component | `web/src/**/*.svelte.test.ts` (jsdom, Testing Library, mock library in `web/src/test/fixtures.ts`, mock API by route) | `npx vitest run --project client` | 246 web tests in all |
-| A: API | `crates/mau-server/src/**` tests against a temporary SQLite database (`app_tests.rs`, `access_tests.rs`, and per module) | `cargo test` | 235 Rust tests |
-| B: Firefox | `web/browser-tests/` (headless Firefox via puppeteer-core, throwaway seeded servers on free ports; axe-core for WCAG 2.1 AA) | `just browser-test` | 40 steps (+1 with `MAU_BROWSER_NETWORK=1`) |
+| C: page and component | `web/src/**/*.svelte.test.ts` (jsdom, Testing Library, mock library in `web/src/test/fixtures.ts`, mock API by route) | `npx vitest run --project client` | 249 web tests in all |
+| A: API | `crates/mau-server/src/**` tests against a temporary SQLite database (`app_tests.rs`, `access_tests.rs`, and per module) | `cargo test` | 268 Rust tests |
+| B: Firefox | `web/browser-tests/` (headless Firefox via puppeteer-core, throwaway seeded servers on free ports; axe-core for WCAG 2.1 AA) | `just browser-test` | 41 steps (+1 with `MAU_BROWSER_NETWORK=1`) |
 | E: Playwright | `web/e2e/` (Chromium) | `just e2e`, and in CI | 5 |
 
 `just test` runs the unit, page, and API tests with type checks. Every

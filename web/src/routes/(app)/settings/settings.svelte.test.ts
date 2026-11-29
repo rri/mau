@@ -9,11 +9,11 @@ import Password from './password/+page.svelte';
 import TwoFactor from './two-factor/+page.svelte';
 import Sessions from './sessions/+page.svelte';
 import Recovery from './recovery/+page.svelte';
-import Sharing from './sharing/+page.svelte';
+import Publishing from './publishing/+page.svelte';
 import GoogleBooks from './google-books/+page.svelte';
 import Invites from './invites/+page.svelte';
 import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
-import type { Share } from '#lib/api/generated/Share.ts';
+import type { Publication } from '#lib/api/generated/Publication.ts';
 import { auth } from '#lib/auth.svelte.ts';
 import { library } from '#lib/library.svelte.ts';
 import { toasts } from '#lib/toast.svelte.ts';
@@ -46,7 +46,7 @@ describe('Settings index', () => {
 	it('SET-01 lists the pages with their current values; admins also get the admin pages', async () => {
 		mockApi({
 			'GET /recovery-codes': { left: 7, events: [] },
-			'GET /shares': [{ id: 's' }, { id: 't' }]
+			'GET /publications': [{ id: 's' }, { id: 't' }]
 		});
 		render(Index);
 		expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Settings');
@@ -56,7 +56,8 @@ describe('Settings index', () => {
 		expect(row('Two-factor')).toHaveTextContent('Off');
 		expect(row('Google Books')).toHaveTextContent('Off');
 		expect(await screen.findByText('7 of 10 left')).toBeInTheDocument();
-		expect(screen.getByText('2 shared')).toBeInTheDocument();
+		expect(screen.getByText('2 published')).toBeInTheDocument();
+		expect(row('Publishing')).toHaveAttribute('href', '/settings/publishing');
 		expect(row('Access Tokens')).toHaveAttribute('href', '/settings/api');
 		expect(screen.getByText('Admin')).toHaveAttribute('id', 'admin');
 		for (const l of [
@@ -77,14 +78,14 @@ describe('Settings index', () => {
 		signIn({ is_admin: false, two_factor: true, google_books: true });
 		mockApi({
 			'GET /recovery-codes': { left: 0, events: [] },
-			'GET /shares': [],
+			'GET /publications': [],
 			'GET /invites': { can_create: true, pending: [] }
 		});
 		render(Index);
 		expect(screen.queryByText('Users')).toBeNull();
 		expect(await screen.findByText('Invites')).toBeInTheDocument();
 		expect(screen.getByText('None left')).toBeInTheDocument();
-		expect(screen.getByText('Nothing shared')).toBeInTheDocument();
+		expect(screen.getByText('Nothing published')).toBeInTheDocument();
 		expect(screen.getByText('Two-factor').closest('a')).toHaveTextContent('On');
 		expect(screen.getByText('Own key')).toBeInTheDocument();
 	});
@@ -92,7 +93,7 @@ describe('Settings index', () => {
 	it('SET-03 signing out with unsynced changes asks first', async () => {
 		mockApi({
 			'GET /recovery-codes': { left: 10, events: [] },
-			'GET /shares': [],
+			'GET /publications': [],
 			'POST /auth/logout': { ok: true }
 		});
 		library.pending = 3;
@@ -347,62 +348,110 @@ describe('Sessions, recovery codes', () => {
 	});
 });
 
-describe('Sharing, Google Books, invites', () => {
-	it('SET-40 shares list with their link and rating setting; tag shares start on the first tag', async () => {
-		let shares: Share[] = [
-			{ id: 's1', kind: 'finished', tag: null, include_ratings: true, token: 'tok1' }
+describe('Publishing, Google Books, invites', () => {
+	it('SET-40 published items list with their link, ratings and notes; tag items start on the first tag', async () => {
+		let published: Publication[] = [
+			{
+				id: 's1',
+				kind: 'finished',
+				tag: null,
+				include_ratings: true,
+				include_notes: false,
+				token: 'tok1'
+			}
 		];
 		const fetch = mockApi({
-			'GET /shares': () => shares,
-			'POST /shares': (b) => {
-				shares = [
-					...shares,
+			'GET /publications': () => published,
+			'POST /publications': (b) => {
+				published = [
+					...published,
 					{
 						id: 's2',
-						...(b as { kind: string; tag: string; include_ratings: boolean }),
+						...(b as Omit<Publication, 'id' | 'token'>),
 						token: 'tok2'
 					}
 				];
 				return { ok: true };
 			}
 		});
-		render(Sharing);
+		render(Publishing);
 		const card = (await screen.findByText('Finished books')).closest<HTMLElement>('.card')!;
 		expect(card).toHaveTextContent('Public');
 		expect(card).toHaveTextContent('Includes ratings · /s/tok1');
-		await userEvent.click(screen.getByRole('button', { name: 'Share something' }));
-		await userEvent.selectOptions(screen.getByLabelText('What to share'), 'tag');
+		expect(
+			screen.getByText(/Your books are private unless you publish them here/)
+		).toBeInTheDocument();
+		await userEvent.click(screen.getByRole('button', { name: 'Publish something' }));
+		await userEvent.selectOptions(screen.getByLabelText('What to publish'), 'tag');
 		expect(screen.getByLabelText('Tag')).toHaveDisplayValue('#book club');
+		// Always said, ticked or not.
+		expect(screen.getByText("Ratings and notes show on each book's own page.")).toBeInTheDocument();
+		await userEvent.click(screen.getByLabelText('Include my notes'));
 		await userEvent.click(screen.getByRole('button', { name: 'Publish' }));
-		expect(body(fetch, '/shares')).toEqual({
+		expect(body(fetch, '/publications')).toEqual({
 			kind: 'tag',
 			tag: 'book club',
-			include_ratings: false
+			include_ratings: false,
+			include_notes: true
 		});
+		expect((await screen.findByText('#book club')).closest('.card')).toHaveTextContent(
+			'Includes notes · /s/tok2'
+		);
 		expect(await screen.findByText('#book club')).toBeInTheDocument();
 	});
 
-	it('SET-41 a tag share can’t be chosen without tags', async () => {
+	it('SET-40 the form starts afresh each time; publishing something twice shows the server’s message', async () => {
+		mockApi({
+			'GET /publications': [],
+			'POST /publications': fail('That’s already published.')
+		});
+		render(Publishing);
+		await userEvent.click(await screen.findByRole('button', { name: 'Publish something' }));
+		await userEvent.selectOptions(screen.getByLabelText('What to publish'), 'active');
+		await userEvent.click(screen.getByLabelText('Include my ratings'));
+		await userEvent.click(screen.getByLabelText('Include my notes'));
+		await userEvent.click(screen.getByRole('button', { name: 'Publish' }));
+		expect(await screen.findByRole('alert')).toHaveTextContent('That’s already published.');
+		await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await userEvent.click(screen.getByRole('button', { name: 'Publish something' }));
+		expect(screen.getByLabelText('What to publish')).toHaveDisplayValue('Finished books');
+		expect(screen.getByLabelText('Include my ratings')).not.toBeChecked();
+		expect(screen.getByLabelText('Include my notes')).not.toBeChecked();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('SET-41 a tag can’t be chosen without tags', async () => {
 		useLibrary((await import('#lib/sync/apply.ts')).emptyData());
-		mockApi({ 'GET /shares': [] });
-		render(Sharing);
-		expect(await screen.findByText("You're not sharing anything.")).toBeInTheDocument();
-		await userEvent.click(screen.getByRole('button', { name: 'Share something' }));
+		mockApi({ 'GET /publications': [] });
+		render(Publishing);
+		expect(await screen.findByText('Nothing published yet.')).toBeInTheDocument();
+		await userEvent.click(screen.getByRole('button', { name: 'Publish something' }));
 		expect(screen.getByRole('option', { name: 'A tag… (no tags yet)' })).toBeDisabled();
 	});
 
-	it('SET-42 hiding ratings, a new link, and stopping a share each confirm with a toast', async () => {
+	it('SET-42 showing ratings and notes, a new link, and unpublishing each confirm with a toast', async () => {
 		mockApi({
-			'GET /shares': [{ id: 's1', kind: 'active', tag: null, include_ratings: false, token: 't' }],
-			'PATCH /shares/s1': { ok: true },
-			'DELETE /shares/s1': fail('Not allowed.')
+			'GET /publications': [
+				{
+					id: 's1',
+					kind: 'active',
+					tag: null,
+					include_ratings: false,
+					include_notes: true,
+					token: 't'
+				}
+			],
+			'PATCH /publications/s1': { ok: true },
+			'DELETE /publications/s1': fail('Not allowed.')
 		});
-		render(Sharing);
+		render(Publishing);
 		await userEvent.click(await screen.findByRole('button', { name: 'Show ratings' }));
 		expect(toasts.current?.message).toBe('Ratings shown');
+		await userEvent.click(screen.getByRole('button', { name: 'Hide notes' }));
+		expect(toasts.current?.message).toBe('Notes hidden');
 		await userEvent.click(screen.getByRole('button', { name: 'Make a new link' }));
 		expect(toasts.current?.message).toBe('New link made. The old link no longer works.');
-		await userEvent.click(screen.getByRole('button', { name: 'Stop sharing' }));
+		await userEvent.click(screen.getByRole('button', { name: 'Unpublish' }));
 		expect(await screen.findByRole('alert')).toHaveTextContent('Not allowed.');
 	});
 

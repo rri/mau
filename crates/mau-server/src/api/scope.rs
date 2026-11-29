@@ -25,8 +25,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("copies:read", "Copies and locations"),
     ("copies:write", "Copies and locations"),
     ("catalog:search", "Catalog search"),
-    ("shares:read", "Sharing"),
-    ("shares:write", "Sharing"),
+    ("publishing:read", "Publishing"),
+    ("publishing:write", "Publishing"),
 ];
 
 /// `read` for scopes that only see (or search), `modify` for the rest.

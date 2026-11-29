@@ -234,7 +234,7 @@ count.
 | `notes:read`, `notes:write` | Private notes |
 | `copies:read`, `copies:write` | Copies owned and where they're kept |
 | `catalog:search` | Searching the catalog (shares the reader's 30 a minute) |
-| `shares:read`, `shares:write` | What the reader publishes |
+| `publishing:read`, `publishing:write` | What the reader publishes |
 
 A `:write` scope includes its `:read`. Nothing else is reachable with a
 token: not the account (password, two-factor, sessions, recovery codes, tokens,
@@ -352,17 +352,22 @@ These follow the app's own rules (reading:write). Each takes an optional
   pages count as read that day; reaching the total finishes the book. 409 if
   the book isn't being read.
 
-### Catalog and shares
+### Catalog and publishing
 
 `GET /api/v1/catalog/search?q=…` (catalog:search): `{"isbn", "results":
 [{"provider", "source_id", "title", "authors", …, "book_id"}], "sources",
 "errors"}`. Add a result with `POST /api/v1/books` and its `provider` and
 `source_id`.
 
-`GET`, `POST /api/v1/shares`; `PATCH`, `DELETE /api/v1/shares/{id}`
-(shares:read, shares:write), as in Settings › Sharing: `{"kind": "finished" |
-"active" | "tag" | "catalog", "tag": null, "include_ratings": false}`. Notes
-are never published.
+`GET`, `POST /api/v1/publications`; `PATCH`, `DELETE
+/api/v1/publications/{id}` (publishing:read, publishing:write), as in
+Settings › Publishing. Creating takes `{"kind": "finished" | "active" | "tag"
+| "catalog", "tag": null, "include_ratings": false, "include_notes": false}`
+(all but `tag` required); each kind (and tag) once, else 409 `exists`.
+Changing takes any of `include_ratings`, `include_notes` and `"new_link":
+true`. Publishing notes (`"include_notes": true`, on creating or changing)
+also needs notes:read, since anyone, the app included, can then read them on
+the public page.
 
 ## Sign in with mau (OAuth)
 

@@ -94,12 +94,13 @@ fn etag_matches(if_none_match: &str, etag: &str) -> bool {
         .any(|t| t.trim() == "*" || opaque(t) == want)
 }
 
-/// The served path of a built asset whose file name starts with `prefix`
-/// (e.g. the hashed Instrument Sans font, for server-rendered pages).
+/// The served path of a built font (WOFF2) whose file name starts with
+/// `prefix` (e.g. the hashed Instrument Sans, for server-rendered pages).
 pub fn asset_path(prefix: &str) -> Option<String> {
     Assets::iter()
         .find(|p| {
             p.starts_with("_app/immutable/assets/")
+                && p.ends_with(".woff2")
                 && p.rsplit('/')
                     .next()
                     .is_some_and(|name| name.starts_with(prefix))
