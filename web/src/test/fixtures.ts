@@ -120,6 +120,7 @@ export function addBook(d: Data, b: BookSpec) {
 	d.works.set(w.id, w);
 	d.books.set(b.id, {
 		id: b.id,
+		library_ids: ['lib-personal'],
 		work_id: w.id,
 		rank: b.rank ?? 'V',
 		active: b.active ?? false,
@@ -186,6 +187,7 @@ export function addBook(d: Data, b: BookSpec) {
 		d.copies.set(cid, {
 			id: cid,
 			book_id: b.id,
+			library_id: 'lib-personal',
 			format: c.format,
 			location: c.location,
 			edition_id: 'e-' + b.id,

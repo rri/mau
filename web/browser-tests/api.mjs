@@ -249,6 +249,8 @@ export async function run() {
 			await click('button', 'Continue as R. Reader');
 			await click('button', 'Allow');
 			await until('Hello R. Reader', 15_000);
+			// The app shows the token last, after its other requests.
+			await until('token=mau_at_');
 			const tok = (await text()).match(/token=(mau_at_\S+)/)[1];
 			await go('/settings/api', app.host);
 			await click('button', 'Disconnect');

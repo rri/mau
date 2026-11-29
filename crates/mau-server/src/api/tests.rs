@@ -1954,7 +1954,7 @@ async fn catalog_search_and_adding_a_result() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     // The work went into the shared catalog, from the provider's record.
     let shared: (String, Option<String>) =
-        sqlx::query_as("SELECT title, owner_id FROM works WHERE source_id = 'OL893415W'")
+        sqlx::query_as("SELECT title, library_id FROM works WHERE source_id = 'OL893415W'")
             .fetch_one(&app.state.db)
             .await
             .unwrap();
@@ -2567,8 +2567,9 @@ async fn editions_for_copies_in_detail() {
     // Another reader's private edition of the same work: theirs to use, not mine.
     let (juno_id, other) = app.user("juno", false).await;
     sqlx::query(
-        "INSERT INTO editions (id, work_id, publisher, binding, year, isbn13, pages, owner_id, source, seq)
-         VALUES ('ed-juno', ?, 'Juno Press', 'Paperback', 2020, NULL, 300, ?, 'manual', 0)",
+        "INSERT INTO editions (id, work_id, publisher, binding, year, isbn13, pages, library_id, source, seq)
+         VALUES ('ed-juno', ?, 'Juno Press', 'Paperback', 2020, NULL, 300,
+                 (SELECT default_library_id FROM users WHERE id = ?), 'manual', 0)",
     )
     .bind(&work)
     .bind(&juno_id)

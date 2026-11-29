@@ -280,7 +280,7 @@
 		const { title } = info;
 		library.commit([{ type: 'book.delete', id: info.book.id }]);
 		confirmRemove = false;
-		toasts.show(`Removed ${title} from your list`);
+		toasts.show(`Removed ${title} from your library`);
 		goto('/catalog', { replaceState: true });
 	}
 	const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -292,7 +292,7 @@
 	<p class="pad muted">Loading…</p>
 {:else if !info}
 	<div class="pad">
-		<p>This book isn't on your list.</p>
+		<p>This book isn't in your catalog.</p>
 		<a class="link" href={origin.section.href}>Back to {origin.section.label}</a>
 	</div>
 {:else}
@@ -330,7 +330,7 @@
 						onclick={() => {
 							menu = false;
 							confirmRemove = true;
-						}}>Remove from list</button
+						}}>Remove from library</button
 					>
 				</div>
 			{/if}

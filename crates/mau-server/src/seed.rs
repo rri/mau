@@ -1,7 +1,7 @@
 //! `mau seed --user NAME`: fills a development account with the sample books
 //! from the design mocks. Refuses to run unless `public_url` is localhost.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use mau_core::hlc::Clock;
 use sqlx::SqlitePool;
 
@@ -317,6 +317,18 @@ pub async fn run(config: &Config, db: &SqlitePool, username: &str) -> Result<()>
         .bind(seq)
         .execute(&mut *tx)
         .await?;
+        // Held by the reader's default library.
+        let library = crate::library::library_for(&mut tx, &user_id, None)
+            .await?
+            .context("the reader has no default library")?;
+        let (holding, _) = crate::library::hold(
+            &mut tx,
+            &library,
+            &work_id,
+            (today - added_days) * 86_400_000,
+            seq,
+        )
+        .await?;
         for tag in s.tags {
             sqlx::query("INSERT INTO book_tags (book_id, user_id, tag, present, clock, seq) VALUES (?, ?, ?, 1, ?, ?)")
                 .bind(&book_id)
@@ -328,10 +340,9 @@ pub async fn run(config: &Config, db: &SqlitePool, username: &str) -> Result<()>
                 .await?;
         }
         if let Some((format, location)) = s.owned {
-            sqlx::query("INSERT INTO copies (id, book_id, user_id, format, location, edition_id, clock, seq) VALUES (?, ?, ?, ?, ?, ?, '{}', ?)")
+            sqlx::query("INSERT INTO copies (id, holding_id, format, location, edition_id, clock, seq) VALUES (?, ?, ?, ?, ?, '{}', ?)")
                 .bind(new_id())
-                .bind(&book_id)
-                .bind(&user_id)
+                .bind(&holding)
                 .bind(format)
                 .bind(location)
                 .bind(&edition_id)

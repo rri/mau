@@ -108,6 +108,23 @@ export function applyOps(d: Data, ops: Op[]): Data {
 		return b && !b.deleted ? b : null;
 	};
 
+	/** Takes a book out of the catalog with all of its history. */
+	const removeBook = (bookId: string) => {
+		const b = liveBook(bookId);
+		if (!b) return;
+		d.books.set(bookId, { ...b, deleted: true, notes: '', rating: 0 });
+		for (const [id, r] of d.readings) {
+			if (r.book_id !== bookId) continue;
+			d.readings.set(id, { ...r, deleted: true });
+			for (const [eid, e] of d.events)
+				if (e.reading_id === id) d.events.set(eid, { ...e, deleted: true });
+		}
+		for (const [id, c] of d.copies)
+			if (c.book_id === bookId) d.copies.set(id, { ...c, deleted: true });
+		for (const [key, t] of d.tags)
+			if (t.book_id === bookId) d.tags.set(key, { ...t, present: false });
+	};
+
 	/** The position rule (mau_core::progress). `unit`: the unit the device
 	 *  saw; a move in the other unit loses, and the rest of its chain. */
 	function move(op: Op, readingId: string, to: number, unit?: Unit): boolean {
@@ -179,6 +196,8 @@ export function applyOps(d: Data, ops: Op[]): Data {
 				];
 				d.books.set(k.id, {
 					id: k.id,
+					// The default library unless one was named: the next sync says.
+					library_ids: k.library_id ? [k.library_id] : [],
 					work_id: k.work_id,
 					rank: k.rank,
 					active: false,
@@ -204,20 +223,26 @@ export function applyOps(d: Data, ops: Op[]): Data {
 				if (next) d.books.set(k.id, next);
 				break;
 			}
-			case 'book.delete': {
-				const b = liveBook(k.id);
-				if (!b) break;
-				d.books.set(k.id, { ...b, deleted: true, notes: '', rating: 0 });
-				for (const [id, r] of d.readings) {
-					if (r.book_id !== k.id) continue;
-					d.readings.set(id, { ...r, deleted: true });
-					for (const [eid, e] of d.events)
-						if (e.reading_id === id) d.events.set(eid, { ...e, deleted: true });
-				}
+			case 'library.add': {
+				const b = liveBook(k.book_id);
+				if (!b || b.library_ids.includes(k.library_id)) break;
+				d.books.set(k.book_id, { ...b, library_ids: [...b.library_ids, k.library_id].sort() });
+				break;
+			}
+			case 'library.remove': {
+				const b = liveBook(k.book_id);
+				if (!b || !b.library_ids.includes(k.library_id)) break;
+				const left = b.library_ids.filter((l) => l !== k.library_id);
 				for (const [id, c] of d.copies)
-					if (c.book_id === k.id) d.copies.set(id, { ...c, deleted: true });
-				for (const [key, t] of d.tags)
-					if (t.book_id === k.id) d.tags.set(key, { ...t, present: false });
+					if (c.book_id === k.book_id && c.library_id === k.library_id)
+						d.copies.set(id, { ...c, deleted: true });
+				// Out of its last library, it leaves the catalog.
+				if (left.length) d.books.set(k.book_id, { ...b, library_ids: left });
+				else removeBook(k.book_id);
+				break;
+			}
+			case 'book.delete': {
+				removeBook(k.id);
 				break;
 			}
 			case 'tag.set': {
@@ -233,6 +258,8 @@ export function applyOps(d: Data, ops: Op[]): Data {
 				d.copies.set(k.id, {
 					id: k.id,
 					book_id: k.book_id,
+					// Which library, if not named, the next sync says.
+					library_id: k.library_id ?? '',
 					format: k.format,
 					location: k.location,
 					edition_id: k.edition_id,

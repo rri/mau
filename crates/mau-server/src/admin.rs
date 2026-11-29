@@ -467,20 +467,21 @@ pub struct SimilarRef {
 }
 
 pub async fn queue(State(state): State<AppState>, _a: Admin) -> ApiResult<Json<Vec<QueueItem>>> {
-    let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT w.id, w.owner_id, u.username FROM works w JOIN users u ON u.id = w.owner_id
-         WHERE w.suggested = 1 AND w.owner_id IS NOT NULL ORDER BY w.created_at",
+    // Who entered each suggestion (an account since deleted leaves it nameless).
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT w.id, COALESCE(u.username, '') FROM works w LEFT JOIN users u ON u.id = w.added_by
+         WHERE w.suggested = 1 AND w.library_id IS NOT NULL ORDER BY w.created_at",
     )
     .fetch_all(&state.db)
     .await?;
     let shared: Vec<(String, String, Option<i64>)> =
-        sqlx::query_as("SELECT id, title, first_year FROM works WHERE owner_id IS NULL")
+        sqlx::query_as("SELECT id, title, first_year FROM works WHERE library_id IS NULL")
             .fetch_all(&state.db)
             .await?;
     let mut conn = state.db.acquire().await?;
     let mut out = Vec::new();
-    for (id, owner_id, owner) in rows {
-        if let Some(work) = library::load_work(&mut conn, &id, Some(&owner_id)).await? {
+    for (id, owner) in rows {
+        if let Some(work) = library::load_work(&mut conn, &id, library::Viewer::All).await? {
             let similar = shared
                 .iter()
                 .filter(|(_, t, _)| similar_titles(&work.title, t))
@@ -551,7 +552,7 @@ pub async fn promote(
     let mut tx = state.db.begin().await?;
     let seq = library::next_seq(&mut tx).await?;
     let title: String = sqlx::query_scalar(
-        "SELECT title FROM works WHERE id = ? AND owner_id IS NOT NULL AND suggested = 1",
+        "SELECT title FROM works WHERE id = ? AND library_id IS NOT NULL AND suggested = 1",
     )
     .bind(&id)
     .fetch_optional(&mut *tx)
@@ -560,12 +561,12 @@ pub async fn promote(
     if let Some(e) = &edit {
         apply_work_edit(&mut tx, &id, e, seq).await?;
     }
-    sqlx::query("UPDATE works SET owner_id = NULL, suggested = 0, seq = ? WHERE id = ?")
+    sqlx::query("UPDATE works SET library_id = NULL, suggested = 0, seq = ? WHERE id = ?")
         .bind(seq)
         .bind(&id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE editions SET owner_id = NULL, seq = ? WHERE work_id = ?")
+    sqlx::query("UPDATE editions SET library_id = NULL, seq = ? WHERE work_id = ?")
         .bind(seq)
         .bind(&id)
         .execute(&mut *tx)
@@ -596,13 +597,13 @@ pub async fn merge(
     let mut tx = state.db.begin().await?;
     let seq = library::next_seq(&mut tx).await?;
     let title: String =
-        sqlx::query_scalar("SELECT title FROM works WHERE id = ? AND owner_id IS NOT NULL")
+        sqlx::query_scalar("SELECT title FROM works WHERE id = ? AND library_id IS NOT NULL")
             .bind(&id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(|| ApiError::not_found("That suggestion is gone."))?;
     let into: String =
-        sqlx::query_scalar("SELECT title FROM works WHERE id = ? AND owner_id IS NULL")
+        sqlx::query_scalar("SELECT title FROM works WHERE id = ? AND library_id IS NULL")
             .bind(&req.into)
             .fetch_optional(&mut *tx)
             .await?
@@ -618,6 +619,48 @@ pub async fn merge(
     .bind(&id)
     .execute(&mut *tx)
     .await?;
+    // Libraries hold the shared work instead. One that held both keeps
+    // its holding of the shared work, with the copies of both.
+    sqlx::query(
+        "UPDATE copies SET seq = ?3, holding_id = (
+             SELECT t.id FROM holdings f JOIN holdings t ON t.library_id = f.library_id
+             WHERE f.id = copies.holding_id AND t.work_id = ?1 AND t.deleted = 0)
+         WHERE holding_id IN (
+             SELECT f.id FROM holdings f WHERE f.work_id = ?2 AND EXISTS (
+                 SELECT 1 FROM holdings t WHERE t.library_id = f.library_id AND t.work_id = ?1 AND t.deleted = 0))",
+    )
+    .bind(&req.into)
+    .bind(&id)
+    .bind(seq)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM holdings WHERE work_id = ?2 AND EXISTS (
+             SELECT 1 FROM holdings t WHERE t.library_id = holdings.library_id AND t.work_id = ?1 AND t.deleted = 0)",
+    )
+    .bind(&req.into)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE holdings SET work_id = ?, seq = ? WHERE work_id = ?")
+        .bind(&req.into)
+        .bind(seq)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    // A reader with both keeps one item: the shared work's, with the other
+    // merged in.
+    let both: Vec<(String, String)> = sqlx::query_as(
+        "SELECT k.id, d.id FROM books k JOIN books d ON d.user_id = k.user_id AND d.work_id = ?2 AND d.deleted = 0
+         WHERE k.work_id = ?1 AND k.deleted = 0",
+    )
+    .bind(&req.into)
+    .bind(&id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (keep, dup) in both {
+        library::merge_items(&mut tx, &keep, &dup, seq).await?;
+    }
     sqlx::query("UPDATE books SET work_id = ?, seq = ? WHERE work_id = ?")
         .bind(&req.into)
         .bind(seq)
@@ -679,7 +722,7 @@ pub async fn catalog_search(
     let term = q.q.trim().to_lowercase();
     let isbn = mau_core::isbn::normalize(&term);
     let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM works WHERE owner_id IS NULL AND (lower(title) LIKE ?1
+        "SELECT id FROM works WHERE library_id IS NULL AND (lower(title) LIKE ?1
             OR id IN (SELECT work_id FROM work_people WHERE lower(name) LIKE ?1)
             OR id IN (SELECT work_id FROM editions WHERE isbn13 = ?2))
          ORDER BY title LIMIT 20",
@@ -691,7 +734,7 @@ pub async fn catalog_search(
     let mut conn = state.db.acquire().await?;
     let mut out = Vec::new();
     for id in ids {
-        if let Some(w) = library::load_work(&mut conn, &id, None).await? {
+        if let Some(w) = library::load_work(&mut conn, &id, library::Viewer::Shared).await? {
             out.push(w);
         }
     }
@@ -706,11 +749,12 @@ pub async fn edit_work(
 ) -> ApiResult<Json<WorkRow>> {
     let mut tx = state.db.begin().await?;
     let seq = library::next_seq(&mut tx).await?;
-    let shared: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM works WHERE id = ? AND owner_id IS NULL)")
-            .bind(&id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let shared: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM works WHERE id = ? AND library_id IS NULL)",
+    )
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?;
     if !shared {
         return Err(ApiError::not_found("No such shared work."));
     }
@@ -721,7 +765,7 @@ pub async fn edit_work(
         format!("edited \"{}\" in the shared catalog", e.title.trim()),
     )
     .await?;
-    let w = library::load_work(&mut tx, &id, None)
+    let w = library::load_work(&mut tx, &id, library::Viewer::Shared)
         .await?
         .ok_or_else(|| ApiError::internal("work vanished"))?;
     tx.commit().await?;
@@ -748,7 +792,7 @@ pub async fn edit_edition(
     let mut tx = state.db.begin().await?;
     let seq = library::next_seq(&mut tx).await?;
     let n = sqlx::query(
-        "UPDATE editions SET publisher = ?, binding = ?, year = ?, isbn13 = ?, pages = ?, seq = ? WHERE id = ? AND owner_id IS NULL",
+        "UPDATE editions SET publisher = ?, binding = ?, year = ?, isbn13 = ?, pages = ?, seq = ? WHERE id = ? AND library_id IS NULL",
     )
     .bind(e.publisher.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(binding)
@@ -794,7 +838,7 @@ pub async fn set_work_cover(
     let mut tx = state.db.begin().await?;
     let seq = library::next_seq(&mut tx).await?;
     let title: String = sqlx::query_scalar(
-        "UPDATE works SET cover = ?, seq = ? WHERE id = ? AND owner_id IS NULL RETURNING title",
+        "UPDATE works SET cover = ?, seq = ? WHERE id = ? AND library_id IS NULL RETURNING title",
     )
     .bind(&hash)
     .bind(seq)
@@ -808,7 +852,7 @@ pub async fn set_work_cover(
         format!("replaced the cover of \"{title}\""),
     )
     .await?;
-    let w = library::load_work(&mut tx, &id, None)
+    let w = library::load_work(&mut tx, &id, library::Viewer::Shared)
         .await?
         .ok_or_else(|| ApiError::internal("work vanished"))?;
     tx.commit().await?;
@@ -894,8 +938,8 @@ pub async fn stats(State(state): State<AppState>, _a: Admin) -> ApiResult<Json<S
     Ok(Json(Stats {
         users: count("SELECT COUNT(*) FROM users").await?,
         books: count("SELECT COUNT(*) FROM books WHERE deleted = 0").await?,
-        shared_works: count("SELECT COUNT(*) FROM works WHERE owner_id IS NULL").await?,
-        private_works: count("SELECT COUNT(*) FROM works WHERE owner_id IS NOT NULL").await?,
+        shared_works: count("SELECT COUNT(*) FROM works WHERE library_id IS NULL").await?,
+        private_works: count("SELECT COUNT(*) FROM works WHERE library_id IS NOT NULL").await?,
         cover_bytes,
         database_bytes,
     }))
@@ -904,7 +948,7 @@ pub async fn stats(State(state): State<AppState>, _a: Admin) -> ApiResult<Json<S
 #[cfg(test)]
 mod tests {
     use crate::app_tests::TestApp;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[tokio::test]
     async fn last_admin_is_protected_and_suspension_signs_out() {
@@ -993,6 +1037,20 @@ mod tests {
         }
         let (_, q) = app.get("/api/admin/queue", Some(&admin)).await;
         assert_eq!(q.as_array().unwrap().len(), 2);
+        // Named by who entered them, though they belong to Juno's library.
+        assert!(
+            q.as_array().unwrap().iter().all(|i| i["owner"] == "juno"),
+            "{q}"
+        );
+        // A copy of the second, which Juno's library holds as well as the first.
+        let (_, res) = app
+            .post(
+                "/api/sync",
+                json!({"since": 0, "ops": [{"id": "k", "hlc": "1000000000001-0000-aaa", "op": {"type": "copy.create", "id": "k2", "book_id": "b2", "format": "Paperback", "location": "Shelf", "edition_id": null}}]}),
+                Some(&user),
+            )
+            .await;
+        assert_eq!(res["dropped"], json!([]), "{res}");
         // Promote the first (renamed), then merge the second into it.
         let (status, _) = app
             .post("/api/admin/queue/p1/promote", json!({"title": "Earthsea Revisioned", "people": [{"name": "Ursula K. Le Guin", "role": "author"}], "first_year": 1993}), Some(&admin))
@@ -1011,6 +1069,21 @@ mod tests {
             .await;
         let books = res["changes"]["books"].as_array().unwrap();
         assert!(books.iter().all(|b| b["work_id"] == "p1"));
+        // Juno had both: one item now, the other merged into it.
+        let live: Vec<&Value> = books.iter().filter(|b| b["deleted"] == false).collect();
+        assert_eq!(live.len(), 1, "{books:?}");
+        // The library holds the shared work once, with the copy.
+        let held: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT h.work_id, (SELECT COUNT(*) FROM copies c WHERE c.holding_id = h.id AND c.deleted = 0)
+             FROM holdings h WHERE h.deleted = 0",
+        )
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+        assert_eq!(held, [("p1".to_string(), 1)]);
+        let copy = &res["changes"]["copies"][0];
+        assert_eq!(copy["location"], "Shelf");
+        assert!(books.iter().any(|b| b["id"] == copy["book_id"]));
         assert_eq!(res["changes"]["works"][0]["private"], false);
         assert_eq!(res["changes"]["works"][0]["first_year"], 1993);
     }

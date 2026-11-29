@@ -410,7 +410,7 @@
 									.join(' · ')}</span
 							>
 						</span>
-						{#if r.book_id}<span class="on-list">On your list</span>{:else}<span class="chev"
+						{#if r.book_id}<span class="on-list">In your catalog</span>{:else}<span class="chev"
 								>›</span
 							>{/if}
 					</button>
@@ -560,7 +560,7 @@
 			</div>
 			{#if sheet.bookId}
 				<p class="help">
-					This book is already on your list. Add another copy, or <a
+					This book is already in your catalog. Add another copy, or <a
 						class="link"
 						href="/catalog/{sheet.bookId}">open its page</a
 					>.

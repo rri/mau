@@ -34,7 +34,7 @@
 		{ k: 'matched', l: 'Matched' },
 		{ k: 'uncertain', l: 'Check match' },
 		{ k: 'unmatched', l: 'Not found' },
-		{ k: 'dupe', l: 'Already on list' }
+		{ k: 'dupe', l: 'Already in catalog' }
 	] as const;
 
 	let source = $state('goodreads');

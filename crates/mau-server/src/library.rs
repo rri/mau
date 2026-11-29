@@ -67,6 +67,8 @@ pub struct WorkRow {
 #[ts(export)]
 pub struct BookRow {
     pub id: String,
+    /// The reader's libraries holding it (at least one while it's live).
+    pub library_ids: Vec<String>,
     pub work_id: String,
     pub rank: String,
     pub active: bool,
@@ -96,6 +98,8 @@ pub struct TagRow {
 pub struct CopyRow {
     pub id: String,
     pub book_id: String,
+    /// The library the copy belongs to: one of those holding the book.
+    pub library_id: String,
     pub format: String,
     pub location: String,
     pub edition_id: Option<String>,
@@ -243,6 +247,11 @@ pub struct NewEdition {
 #[ts(export)]
 pub struct NewWork {
     pub id: String,
+    /// The library the entry belongs to: one of the reader's; their default
+    /// when left out.
+    #[serde(default)]
+    #[ts(optional)]
+    pub library_id: Option<String>,
     pub title: String,
     #[ts(type = "number | null")]
     pub first_year: Option<i64>,
@@ -254,9 +263,14 @@ pub struct NewWork {
 #[serde(tag = "type")]
 #[ts(export)]
 pub enum OpKind {
+    /// A new item in the reader's catalog, held by `library_id` (one of
+    /// theirs; their default when left out).
     #[serde(rename = "book.create")]
     BookCreate {
         id: String,
+        #[serde(default)]
+        #[ts(optional)]
+        library_id: Option<String>,
         work_id: String,
         rank: String,
         #[ts(type = "number")]
@@ -264,8 +278,16 @@ pub enum OpKind {
     },
     #[serde(rename = "book.set")]
     BookSet { id: String, fields: BookFields },
+    /// Removes the book from every library of the reader's that holds it.
     #[serde(rename = "book.delete")]
     BookDelete { id: String },
+    /// Puts the book in another of the reader's libraries as well.
+    #[serde(rename = "library.add")]
+    LibraryAdd { book_id: String, library_id: String },
+    /// Takes the book out of one library; out of the last one, it leaves the
+    /// catalog.
+    #[serde(rename = "library.remove")]
+    LibraryRemove { book_id: String, library_id: String },
     #[serde(rename = "tag.set")]
     TagSet {
         book_id: String,
@@ -273,9 +295,14 @@ pub enum OpKind {
         present: bool,
     },
     #[serde(rename = "copy.create")]
+    /// A copy in one of the libraries holding the book: `library_id`, or
+    /// the reader's default if it holds the book, or the first that does.
     CopyCreate {
         id: String,
         book_id: String,
+        #[serde(default)]
+        #[ts(optional)]
+        library_id: Option<String>,
         format: String,
         location: String,
         edition_id: Option<String>,
@@ -487,24 +514,77 @@ pub enum Applied {
     Dropped,
 }
 
-/// Whether a work is visible to the user (shared, or their own manual entry).
+/// SQL: the libraries the reader in parameter `p` (e.g. `?1`) owns.
+pub fn owned(p: &str) -> String {
+    format!("(SELECT library_id FROM library_owners WHERE user_id = {p})")
+}
+
+/// SQL: whether work `w` (an alias) is visible to the reader in parameter
+/// `p`: shared, or a manual entry of one of their libraries, or held by one.
+pub fn work_visible_sql(w: &str, p: &str) -> String {
+    let owned = owned(p);
+    format!(
+        "({w}.library_id IS NULL OR {w}.library_id IN {owned}
+          OR EXISTS (SELECT 1 FROM holdings vh WHERE vh.work_id = {w}.id AND vh.deleted = 0 AND vh.library_id IN {owned}))"
+    )
+}
+
+/// SQL: whether edition `e` is visible to the reader in `p`: shared, or
+/// entered in one of their libraries, or part of a manual entry they can
+/// see, or the edition of a copy in one of their libraries.
+pub fn edition_visible_sql(e: &str, p: &str) -> String {
+    let owned = owned(p);
+    let work = work_visible_sql("vw", p);
+    format!(
+        "({e}.library_id IS NULL OR {e}.library_id IN {owned}
+          OR EXISTS (SELECT 1 FROM works vw WHERE vw.id = {e}.work_id AND vw.library_id = {e}.library_id AND {work})
+          OR EXISTS (SELECT 1 FROM copies vc JOIN holdings vch ON vch.id = vc.holding_id
+                     WHERE vc.edition_id = {e}.id AND vc.deleted = 0 AND vch.library_id IN {owned}))"
+    )
+}
+
+/// Whether a work is visible to the user.
 async fn work_visible(
     conn: &mut SqliteConnection,
     user_id: &str,
     work_id: &str,
 ) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM works WHERE id = ? AND (owner_id IS NULL OR owner_id = ?))",
-    )
-    .bind(work_id)
+    sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM works w WHERE w.id = ?2 AND {})",
+        work_visible_sql("w", "?1")
+    )))
     .bind(user_id)
+    .bind(work_id)
     .fetch_one(conn)
     .await
 }
 
-/// `edition_id` if it's an edition of the book's work that the user can see
-/// (shared, or their own); otherwise none, as for an unknown edition. A copy
-/// can't point at another work's edition or someone else's private one.
+/// `edition_id` if it's an edition of the holding's work that the user can
+/// see; otherwise none, as for an unknown edition. A copy can't point at
+/// another work's edition or at a private one the reader can't see.
+pub async fn holding_edition(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    holding_id: &str,
+    edition_id: &str,
+) -> sqlx::Result<Option<String>> {
+    if edition_id.is_empty() {
+        return Ok(None);
+    }
+    sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT e.id FROM editions e JOIN holdings h ON h.work_id = e.work_id
+         WHERE e.id = ?2 AND h.id = ?3 AND {}",
+        edition_visible_sql("e", "?1")
+    )))
+    .bind(user_id)
+    .bind(edition_id)
+    .bind(holding_id)
+    .fetch_optional(conn)
+    .await
+}
+
+/// `edition_id` if it's an edition of the book's work that its reader can
+/// see (the API checks this before adding a copy).
 pub async fn book_edition(
     conn: &mut SqliteConnection,
     user_id: &str,
@@ -514,15 +594,400 @@ pub async fn book_edition(
     if edition_id.is_empty() {
         return Ok(None);
     }
-    sqlx::query_scalar(
+    sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT e.id FROM editions e JOIN books b ON b.work_id = e.work_id
-         WHERE e.id = ? AND b.id = ? AND (e.owner_id IS NULL OR e.owner_id = ?)",
-    )
+         WHERE e.id = ?2 AND b.id = ?3 AND {}",
+        edition_visible_sql("e", "?1")
+    )))
+    .bind(user_id)
     .bind(edition_id)
     .bind(book_id)
-    .bind(user_id)
     .fetch_optional(conn)
     .await
+}
+
+/// The library a new book or entry goes into: `asked` if the user owns it,
+/// their default when none was asked for, none when they don't own the one
+/// asked for (an operation from before they left it, say).
+pub async fn library_for(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    asked: Option<&str>,
+) -> sqlx::Result<Option<String>> {
+    match asked {
+        Some(id) => {
+            sqlx::query_scalar(
+                "SELECT library_id FROM library_owners WHERE library_id = ? AND user_id = ?",
+            )
+            .bind(id)
+            .bind(user_id)
+            .fetch_optional(conn)
+            .await
+        }
+        None => {
+            sqlx::query_scalar("SELECT default_library_id FROM users WHERE id = ?")
+                .bind(user_id)
+                .fetch_one(conn)
+                .await
+        }
+    }
+}
+
+/// Rank before the reader's first unfinished inactive book: where a new
+/// book goes in their Reading order.
+pub async fn top_of_inactive(conn: &mut SqliteConnection, user_id: &str) -> sqlx::Result<String> {
+    let first: Option<String> = sqlx::query_scalar(
+        "SELECT MIN(b.rank) FROM books b WHERE b.user_id = ?1 AND b.deleted = 0 AND b.active = 0
+           AND NOT EXISTS (SELECT 1 FROM readings r WHERE r.book_id = b.id AND r.deleted = 0
+                           AND r.finished_on IS NOT NULL
+                           AND r.id = (SELECT MAX(id) FROM readings x WHERE x.book_id = b.id AND x.deleted = 0))",
+    )
+    .bind(user_id)
+    .fetch_one(conn)
+    .await?;
+    Ok(mau_core::rank::between(None, first.as_deref()))
+}
+
+/// Makes `library` hold `work`. Returns the holding and whether it's new.
+pub async fn hold(
+    conn: &mut SqliteConnection,
+    library_id: &str,
+    work_id: &str,
+    added_at: i64,
+    seq: i64,
+) -> sqlx::Result<(String, bool)> {
+    let held: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM holdings WHERE library_id = ? AND work_id = ? AND deleted = 0",
+    )
+    .bind(library_id)
+    .bind(work_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(id) = held {
+        return Ok((id, false));
+    }
+    let id = crate::util::new_id();
+    sqlx::query(
+        "INSERT INTO holdings (id, library_id, work_id, added_at, seq) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(library_id)
+    .bind(work_id)
+    .bind(added_at)
+    .bind(seq)
+    .execute(&mut *conn)
+    .await?;
+    Ok((id, true))
+}
+
+/// After `library` came to hold `work`: every owner of the library has an
+/// item for it (a new one, inactive at the top of their inactive books, for
+/// those who had none), and every owner's item is sent again, since the
+/// libraries it's in changed.
+pub async fn items_for_owners(
+    conn: &mut SqliteConnection,
+    library_id: &str,
+    work_id: &str,
+    added_at: i64,
+    seq: i64,
+) -> sqlx::Result<()> {
+    let owners: Vec<String> =
+        sqlx::query_scalar("SELECT user_id FROM library_owners WHERE library_id = ?")
+            .bind(library_id)
+            .fetch_all(&mut *conn)
+            .await?;
+    for owner in owners {
+        let n = sqlx::query(
+            "UPDATE books SET seq = ? WHERE user_id = ? AND work_id = ? AND deleted = 0",
+        )
+        .bind(seq)
+        .bind(&owner)
+        .bind(work_id)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        if n == 0 {
+            let rank = top_of_inactive(conn, &owner).await?;
+            sqlx::query(
+                "INSERT INTO books (id, user_id, work_id, rank, added_at, clock, seq) VALUES (?, ?, ?, ?, ?, '{}', ?)",
+            )
+            .bind(crate::util::new_id())
+            .bind(&owner)
+            .bind(work_id)
+            .bind(rank)
+            .bind(added_at)
+            .bind(seq)
+            .execute(&mut *conn)
+            .await?;
+            // Its copies now reach this reader under the new item.
+            sqlx::query(
+                "UPDATE copies SET seq = ? WHERE holding_id IN
+                 (SELECT id FROM holdings WHERE library_id = ? AND work_id = ? AND deleted = 0)",
+            )
+            .bind(seq)
+            .bind(library_id)
+            .bind(work_id)
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Takes `work` out of `library`, with its copies. Each owner whose item is
+/// then in none of their libraries loses it (as `remove_item`); the others'
+/// items are sent again.
+pub async fn unhold(
+    conn: &mut SqliteConnection,
+    library_id: &str,
+    work_id: &str,
+    seq: i64,
+) -> sqlx::Result<bool> {
+    let holding: Option<String> = sqlx::query_scalar(
+        "UPDATE holdings SET deleted = 1, seq = ? WHERE library_id = ? AND work_id = ? AND deleted = 0 RETURNING id",
+    )
+    .bind(seq)
+    .bind(library_id)
+    .bind(work_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(holding) = holding else {
+        return Ok(false);
+    };
+    sqlx::query("UPDATE copies SET deleted = 1, seq = ? WHERE holding_id = ? AND deleted = 0")
+        .bind(seq)
+        .bind(&holding)
+        .execute(&mut *conn)
+        .await?;
+    let items: Vec<(String, bool)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT b.id, EXISTS (SELECT 1 FROM holdings h WHERE h.work_id = b.work_id AND h.deleted = 0
+                              AND h.library_id IN {})
+         FROM books b JOIN library_owners o ON o.user_id = b.user_id AND o.library_id = ?1
+         WHERE b.work_id = ?2 AND b.deleted = 0",
+        owned("b.user_id")
+    )))
+    .bind(library_id)
+    .bind(work_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (book, held_elsewhere) in items {
+        if held_elsewhere {
+            sqlx::query("UPDATE books SET seq = ? WHERE id = ?")
+                .bind(seq)
+                .bind(&book)
+                .execute(&mut *conn)
+                .await?;
+        } else {
+            remove_item(conn, &book, seq).await?;
+        }
+    }
+    Ok(true)
+}
+
+/// Takes an item out of its reader's catalog with all of its history.
+async fn remove_item(conn: &mut SqliteConnection, book_id: &str, seq: i64) -> sqlx::Result<()> {
+    for sql in [
+        "UPDATE readings SET deleted = 1, seq = ?1 WHERE book_id = ?2",
+        "UPDATE book_tags SET present = 0, seq = ?1 WHERE book_id = ?2",
+        "UPDATE progress_events SET deleted = 1, seq = ?1 WHERE reading_id IN (SELECT id FROM readings WHERE book_id = ?2)",
+        "UPDATE books SET deleted = 1, notes = '', rating = 0, seq = ?1 WHERE id = ?2",
+    ] {
+        sqlx::query(sql)
+            .bind(seq)
+            .bind(book_id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
+/// The holding a new copy of the user's book goes into: in `asked` if that
+/// library is theirs and holds the book; otherwise their default library's,
+/// if it holds it; otherwise the first of their libraries to hold it.
+async fn copy_holding(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    book_id: &str,
+    asked: Option<&str>,
+) -> sqlx::Result<Option<String>> {
+    let Some(work) = item_work(conn, user_id, book_id).await? else {
+        return Ok(None);
+    };
+    sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT h.id FROM holdings h
+         WHERE h.work_id = ?2 AND h.deleted = 0 AND h.library_id IN {}
+           AND (?3 IS NULL OR h.library_id = ?3)
+         ORDER BY h.library_id = (SELECT default_library_id FROM users WHERE id = ?1) DESC, h.added_at
+         LIMIT 1",
+        owned("?1")
+    )))
+    .bind(user_id)
+    .bind(&work)
+    .bind(asked)
+    .fetch_optional(conn)
+    .await
+}
+
+/// The item a book ID stands for: itself, or the item it was merged into.
+async fn resolve_book(conn: &mut SqliteConnection, id: &str) -> sqlx::Result<String> {
+    let mut id = id.to_owned();
+    // Merges point at live items, so one step is the rule; a few allow for
+    // an item merged again later.
+    for _ in 0..8 {
+        let into: Option<Option<String>> =
+            sqlx::query_scalar("SELECT merged_into FROM books WHERE id = ?")
+                .bind(&id)
+                .fetch_optional(&mut *conn)
+                .await?;
+        match into {
+            Some(Some(k)) => id = k,
+            _ => break,
+        }
+    }
+    Ok(id)
+}
+
+/// The operation with its book IDs resolved (see `resolve_book`).
+async fn resolved(conn: &mut SqliteConnection, op: &OpKind) -> sqlx::Result<OpKind> {
+    use OpKind::*;
+    let mut op = op.clone();
+    match &mut op {
+        BookSet { id, .. } | BookDelete { id } => *id = resolve_book(conn, id).await?,
+        LibraryAdd { book_id, .. }
+        | LibraryRemove { book_id, .. }
+        | TagSet { book_id, .. }
+        | CopyCreate { book_id, .. }
+        | ReadingCreate { book_id, .. } => *book_id = resolve_book(conn, book_id).await?,
+        _ => {}
+    }
+    Ok(op)
+}
+
+/// Merges a reader's item `dup` into `keep` (the same book, twice): its
+/// readings and tags move over; of its fields, what was set on it (a rating,
+/// notes, active, edited details) comes along where it's the later change;
+/// `keep` keeps its place in Reading. `dup` is removed, pointing at `keep`.
+pub async fn merge_items(
+    conn: &mut SqliteConnection,
+    keep: &str,
+    dup: &str,
+    seq: i64,
+) -> sqlx::Result<()> {
+    type Fields = (
+        bool,
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+    );
+    let load = |id: &str| {
+        sqlx::query_as::<_, Fields>(
+            "SELECT active, rating, notes, title_override, authors_override, cover_override, clock FROM books WHERE id = ?",
+        )
+        .bind(id.to_owned())
+    };
+    let k: Fields = load(keep).fetch_one(&mut *conn).await?;
+    let d: Fields = load(dup).fetch_one(&mut *conn).await?;
+    let (kc, dc) = (parse_clock(&k.6), parse_clock(&d.6));
+    let mut clock = kc.clone();
+    // Whether the duplicate's value for `f` (set, not a default) wins.
+    let mut take = |f: &str, set_on_dup: bool, set_on_keep: bool| {
+        let later = dc.get(f).map(String::as_str).unwrap_or("")
+            > kc.get(f).map(String::as_str).unwrap_or("");
+        let wins = set_on_dup && (!set_on_keep || later);
+        if wins && let Some(c) = dc.get(f) {
+            clock.insert(f.to_owned(), c.clone());
+        }
+        wins
+    };
+    let active = if take("active", d.0, k.0) { d.0 } else { k.0 };
+    let rating = if take("rating", d.1 > 0, k.1 > 0) {
+        d.1
+    } else {
+        k.1
+    };
+    let notes = if take("notes", !d.2.is_empty(), !k.2.is_empty()) {
+        d.2
+    } else {
+        k.2
+    };
+    let title = if take("title_override", d.3.is_some(), k.3.is_some()) {
+        d.3
+    } else {
+        k.3
+    };
+    let authors = if take("authors_override", d.4.is_some(), k.4.is_some()) {
+        d.4
+    } else {
+        k.4
+    };
+    let cover = if take("cover_override", d.5.is_some(), k.5.is_some()) {
+        d.5
+    } else {
+        k.5
+    };
+    sqlx::query(
+        "UPDATE books SET active = ?, rating = ?, notes = ?, title_override = ?, authors_override = ?,
+         cover_override = ?, clock = ?, seq = ? WHERE id = ?",
+    )
+    .bind(active)
+    .bind(rating)
+    .bind(notes)
+    .bind(title)
+    .bind(authors)
+    .bind(cover)
+    .bind(serde_json::to_string(&clock).unwrap())
+    .bind(seq)
+    .bind(keep)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("UPDATE readings SET book_id = ?, seq = ? WHERE book_id = ?")
+        .bind(keep)
+        .bind(seq)
+        .bind(dup)
+        .execute(&mut *conn)
+        .await?;
+    // Tags: the later of the two for each tag; the duplicate's are cleared.
+    sqlx::query(
+        "INSERT INTO book_tags (book_id, user_id, tag, present, clock, seq)
+         SELECT ?1, user_id, tag, present, clock, ?3 FROM book_tags WHERE book_id = ?2 AND true
+         ON CONFLICT(book_id, tag) DO UPDATE SET present = excluded.present, clock = excluded.clock, seq = excluded.seq
+         WHERE excluded.clock > book_tags.clock",
+    )
+    .bind(keep)
+    .bind(dup)
+    .bind(seq)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("UPDATE book_tags SET present = 0, seq = ? WHERE book_id = ?")
+        .bind(seq)
+        .bind(dup)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "UPDATE books SET deleted = 1, notes = '', rating = 0, merged_into = ?, seq = ? WHERE id = ?",
+    )
+    .bind(keep)
+    .bind(seq)
+    .bind(dup)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The work of a live item of the user's, if it is one.
+async fn item_work(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    book_id: &str,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT work_id FROM books WHERE id = ? AND user_id = ? AND deleted = 0")
+        .bind(book_id)
+        .bind(user_id)
+        .fetch_optional(conn)
+        .await
 }
 
 /// The book's owner and deleted flag, if it exists.
@@ -563,10 +1028,13 @@ pub async fn apply(
         check_id(id)?;
     }
     let hlc = op.hlc.as_str();
+    // A book merged into another (a duplicate) stands for that one.
+    let kind = resolved(conn, &op.op).await?;
     use OpKind::*;
-    match &op.op {
+    match &kind {
         BookCreate {
             id,
+            library_id,
             work_id,
             rank,
             added_at,
@@ -574,8 +1042,50 @@ pub async fn apply(
             if !mau_core::rank::is_valid(rank) {
                 return Err(bad("bad rank"));
             }
+            if let Some(l) = library_id {
+                check_id(l)?;
+            }
             if !work_visible(conn, user_id, work_id).await? {
                 return Ok(Applied::Dropped);
+            }
+            let Some(library) = library_for(conn, user_id, library_id.as_deref()).await? else {
+                return Ok(Applied::Dropped);
+            };
+            // One item per book: a second (two devices offline) isn't made.
+            // Its ID is recorded as merged into the existing item, so the
+            // device drops it and its later changes reach the existing one.
+            let existing: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM books WHERE user_id = ? AND work_id = ? AND deleted = 0 AND id != ?",
+            )
+            .bind(user_id)
+            .bind(work_id)
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if let Some(keep) = existing {
+                let n = sqlx::query(
+                    "INSERT INTO books (id, user_id, work_id, rank, added_at, deleted, merged_into, clock, seq)
+                     VALUES (?, ?, ?, ?, ?, 1, ?, '{}', ?) ON CONFLICT(id) DO NOTHING",
+                )
+                .bind(id)
+                .bind(user_id)
+                .bind(work_id)
+                .bind(rank)
+                .bind(added_at)
+                .bind(&keep)
+                .bind(seq)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
+                if n == 0 {
+                    return Ok(Applied::Dropped);
+                }
+                // It was added to this library: the item is in it now too.
+                let (_, new) = hold(conn, &library, work_id, *added_at, seq).await?;
+                if new {
+                    items_for_owners(conn, &library, work_id, *added_at, seq).await?;
+                }
+                return Ok(Applied::Yes);
             }
             let fields = [
                 "rank",
@@ -600,11 +1110,13 @@ pub async fn apply(
             .execute(&mut *conn)
             .await?
             .rows_affected();
-            Ok(if n == 1 {
-                Applied::Yes
-            } else {
-                Applied::Dropped
-            })
+            if n == 0 {
+                return Ok(Applied::Dropped);
+            }
+            // The library holds it now; its other owners get an item too.
+            hold(conn, &library, work_id, *added_at, seq).await?;
+            items_for_owners(conn, &library, work_id, *added_at, seq).await?;
+            Ok(Applied::Yes)
         }
         BookSet { id, fields } => {
             let row: Option<(String, bool, String, bool, i64, String, Option<String>, Option<String>, Option<String>, String)> =
@@ -721,24 +1233,63 @@ pub async fn apply(
             Ok(Applied::Yes)
         }
         BookDelete { id } => {
-            if !live_book(conn, user_id, id).await? {
+            let Some(work) = item_work(conn, user_id, id).await? else {
                 return Ok(Applied::Dropped);
+            };
+            // Out of every library of the reader's that holds it; that takes
+            // the item (and anyone's whose item was only there) with it.
+            let libraries: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+                "SELECT library_id FROM holdings WHERE work_id = ?2 AND deleted = 0 AND library_id IN {}",
+                owned("?1")
+            )))
+            .bind(user_id)
+            .bind(&work)
+            .fetch_all(&mut *conn)
+            .await?;
+            for l in libraries {
+                unhold(conn, &l, &work, seq).await?;
             }
-            // Removing a book from the list deletes all of its history.
-            for sql in [
-                "UPDATE readings SET deleted = 1, seq = ?1 WHERE book_id = ?2",
-                "UPDATE copies SET deleted = 1, seq = ?1 WHERE book_id = ?2",
-                "UPDATE book_tags SET present = 0, seq = ?1 WHERE book_id = ?2",
-                "UPDATE progress_events SET deleted = 1, seq = ?1 WHERE reading_id IN (SELECT id FROM readings WHERE book_id = ?2)",
-                "UPDATE books SET deleted = 1, notes = '', rating = 0, seq = ?1 WHERE id = ?2",
-            ] {
-                sqlx::query(sql)
-                    .bind(seq)
-                    .bind(id)
-                    .execute(&mut *conn)
-                    .await?;
+            // Held nowhere (or a second item for the same work): just go.
+            if item_work(conn, user_id, id).await?.is_some() {
+                remove_item(conn, id, seq).await?;
             }
             Ok(Applied::Yes)
+        }
+        LibraryAdd {
+            book_id,
+            library_id,
+        } => {
+            let Some(work) = item_work(conn, user_id, book_id).await? else {
+                return Ok(Applied::Dropped);
+            };
+            let Some(library) = library_for(conn, user_id, Some(library_id)).await? else {
+                return Ok(Applied::Dropped);
+            };
+            let (_, new) = hold(conn, &library, &work, crate::util::now_ms(), seq).await?;
+            if !new {
+                return Ok(Applied::Dropped);
+            }
+            items_for_owners(conn, &library, &work, crate::util::now_ms(), seq).await?;
+            Ok(Applied::Yes)
+        }
+        LibraryRemove {
+            book_id,
+            library_id,
+        } => {
+            let Some(work) = item_work(conn, user_id, book_id).await? else {
+                return Ok(Applied::Dropped);
+            };
+            if library_for(conn, user_id, Some(library_id))
+                .await?
+                .is_none()
+            {
+                return Ok(Applied::Dropped);
+            }
+            Ok(if unhold(conn, library_id, &work, seq).await? {
+                Applied::Yes
+            } else {
+                Applied::Dropped
+            })
         }
         TagSet {
             book_id,
@@ -772,6 +1323,7 @@ pub async fn apply(
         CopyCreate {
             id,
             book_id,
+            library_id,
             format,
             location,
             edition_id,
@@ -779,20 +1331,23 @@ pub async fn apply(
             if !FORMATS.contains(&format.as_str()) {
                 return Err(bad("unknown format"));
             }
-            if !live_book(conn, user_id, book_id).await? {
-                return Ok(Applied::Dropped);
-            }
             let location = clean_text(location, 200, "location")?;
+            let Some(holding) = copy_holding(conn, user_id, book_id, library_id.as_deref()).await?
+            else {
+                return Ok(Applied::Dropped);
+            };
             let n = sqlx::query(
-                "INSERT INTO copies (id, book_id, user_id, format, location, edition_id, clock, seq)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+                "INSERT INTO copies (id, holding_id, format, location, edition_id, clock, seq)
+                 VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
             )
             .bind(id)
-            .bind(book_id)
-            .bind(user_id)
+            .bind(&holding)
             .bind(format)
             .bind(location)
-            .bind(book_edition(conn, user_id, book_id, edition_id.as_deref().unwrap_or("")).await?)
+            .bind(
+                holding_edition(conn, user_id, &holding, edition_id.as_deref().unwrap_or(""))
+                    .await?,
+            )
             .bind(full_clock(&["format", "location", "edition_id"], hlc))
             .bind(seq)
             .execute(&mut *conn)
@@ -805,17 +1360,20 @@ pub async fn apply(
             })
         }
         CopySet { id, fields } => {
-            let row: Option<(String, bool, String, String, Option<String>, String)> =
-                sqlx::query_as("SELECT user_id, deleted, format, location, edition_id, clock FROM copies WHERE id = ?")
-                    .bind(id)
-                    .fetch_optional(&mut *conn)
-                    .await?;
-            let Some((owner, deleted, mut format, mut location, mut edition, clock)) = row else {
+            let row: Option<(String, String, String, Option<String>, String)> =
+                sqlx::query_as(AssertSqlSafe(format!(
+                    "SELECT c.holding_id, c.format, c.location, c.edition_id, c.clock
+                     FROM copies c JOIN holdings h ON h.id = c.holding_id
+                     WHERE c.id = ?2 AND c.deleted = 0 AND h.library_id IN {}",
+                    owned("?1")
+                )))
+                .bind(user_id)
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await?;
+            let Some((holding, mut format, mut location, mut edition, clock)) = row else {
                 return Ok(Applied::Dropped);
             };
-            if owner != user_id || deleted {
-                return Ok(Applied::Dropped);
-            }
             let mut clock = parse_clock(&clock);
             let mut changed = false;
             if let Some(v) = &fields.format {
@@ -837,11 +1395,7 @@ pub async fn apply(
             if let Some(v) = &fields.edition_id
                 && claim(&mut clock, "edition_id", hlc)
             {
-                let book_id: String = sqlx::query_scalar("SELECT book_id FROM copies WHERE id = ?")
-                    .bind(id)
-                    .fetch_one(&mut *conn)
-                    .await?;
-                edition = book_edition(conn, user_id, &book_id, v).await?;
+                edition = holding_edition(conn, user_id, &holding, v).await?;
                 changed = true;
             }
             if !changed {
@@ -859,13 +1413,17 @@ pub async fn apply(
             Ok(Applied::Yes)
         }
         CopyDelete { id } => {
-            let n = sqlx::query("UPDATE copies SET deleted = 1, seq = ? WHERE id = ? AND user_id = ? AND deleted = 0")
-                .bind(seq)
-                .bind(id)
-                .bind(user_id)
-                .execute(&mut *conn)
-                .await?
-                .rows_affected();
+            let n = sqlx::query(AssertSqlSafe(format!(
+                "UPDATE copies SET deleted = 1, seq = ?1 WHERE id = ?2 AND deleted = 0
+                 AND holding_id IN (SELECT id FROM holdings WHERE library_id IN {})",
+                owned("?3")
+            )))
+            .bind(seq)
+            .bind(id)
+            .bind(user_id)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
             Ok(if n == 1 {
                 Applied::Yes
             } else {
@@ -1277,10 +1835,18 @@ async fn create_private_work(
     if exists {
         return Ok(Applied::Dropped);
     }
-    sqlx::query("INSERT INTO works (id, title, first_year, owner_id, source, created_at, seq) VALUES (?, ?, ?, ?, 'manual', ?, ?)")
+    if let Some(l) = &work.library_id {
+        check_id(l)?;
+    }
+    // The entry belongs to a library of the reader's.
+    let Some(library) = library_for(conn, user_id, work.library_id.as_deref()).await? else {
+        return Ok(Applied::Dropped);
+    };
+    sqlx::query("INSERT INTO works (id, title, first_year, library_id, added_by, source, created_at, seq) VALUES (?, ?, ?, ?, ?, 'manual', ?, ?)")
         .bind(&work.id)
         .bind(&title)
         .bind(work.first_year)
+        .bind(&library)
         .bind(user_id)
         .bind(crate::util::now_ms())
         .bind(seq)
@@ -1288,7 +1854,7 @@ async fn create_private_work(
         .await?;
     insert_people(conn, &work.id, &people).await?;
     if let Some(e) = &work.edition {
-        insert_edition(conn, &work.id, Some(user_id), e, seq).await?;
+        insert_edition(conn, &work.id, Some(&library), e, seq).await?;
     }
     Ok(Applied::Yes)
 }
@@ -1314,10 +1880,12 @@ pub async fn insert_people(
     Ok(())
 }
 
+/// `library`: the library a private edition belongs to; none for the
+/// shared catalog.
 pub async fn insert_edition(
     conn: &mut SqliteConnection,
     work_id: &str,
-    owner: Option<&str>,
+    library: Option<&str>,
     e: &NewEdition,
     seq: i64,
 ) -> ApiResult<()> {
@@ -1329,7 +1897,7 @@ pub async fn insert_edition(
     };
     let binding = e.binding.as_deref().filter(|b| FORMATS.contains(b));
     sqlx::query(
-        "INSERT INTO editions (id, work_id, publisher, binding, year, isbn13, pages, owner_id, source, seq)
+        "INSERT INTO editions (id, work_id, publisher, binding, year, isbn13, pages, library_id, source, seq)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?) ON CONFLICT(id) DO NOTHING",
     )
     .bind(&e.id)
@@ -1339,7 +1907,7 @@ pub async fn insert_edition(
     .bind(e.year)
     .bind(isbn)
     .bind(e.pages.filter(|p| (1..=MAX_PAGES).contains(p)))
-    .bind(owner)
+    .bind(library)
     .bind(seq)
     .execute(&mut *conn)
     .await?;
@@ -1365,6 +1933,7 @@ pub struct Changes {
 
 type BookTuple = (
     String,
+    Option<String>,
     String,
     String,
     bool,
@@ -1379,19 +1948,24 @@ type BookTuple = (
 );
 
 fn book_from(t: BookTuple) -> BookRow {
+    let mut library_ids: Vec<String> =
+        t.1.and_then(|l| serde_json::from_str(&l).ok())
+            .unwrap_or_default();
+    library_ids.sort();
     BookRow {
         id: t.0,
-        work_id: t.1,
-        rank: t.2,
-        active: t.3,
-        rating: t.4,
-        notes: t.5,
-        title_override: t.6,
-        authors_override: t.7.and_then(|a| serde_json::from_str(&a).ok()),
-        cover_override: t.8,
-        added_at: t.9,
-        deleted: t.10,
-        clock: parse_clock(&t.11),
+        library_ids,
+        work_id: t.2,
+        rank: t.3,
+        active: t.4,
+        rating: t.5,
+        notes: t.6,
+        title_override: t.7,
+        authors_override: t.8.and_then(|a| serde_json::from_str(&a).ok()),
+        cover_override: t.9,
+        added_at: t.10,
+        deleted: t.11,
+        clock: parse_clock(&t.12),
     }
 }
 
@@ -1418,7 +1992,7 @@ pub async fn pull(conn: &mut SqliteConnection, user_id: &str, since: i64) -> Api
         work_ids.extend(edited);
     }
     let work_ids: Vec<String> = work_ids.into_iter().collect();
-    changes.works = load_works(conn, &work_ids, Some(user_id)).await?;
+    changes.works = load_works(conn, &work_ids, Viewer::Reader(user_id)).await?;
     Ok(changes)
 }
 
@@ -1454,7 +2028,11 @@ async fn rows(conn: &mut SqliteConnection, user_id: &str, scope: Scope<'_>) -> A
     let of_books = "book_id IN (SELECT value FROM json_each(?3))";
 
     let books: Vec<BookTuple> = sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT id, work_id, rank, active, rating, notes, title_override, authors_override, cover_override, added_at, deleted, clock
+        "SELECT id,
+                (SELECT json_group_array(h.library_id) FROM holdings h
+                 JOIN library_owners o ON o.library_id = h.library_id AND o.user_id = books.user_id
+                 WHERE h.work_id = books.work_id AND h.deleted = 0),
+                work_id, rank, active, rating, notes, title_override, authors_override, cover_override, added_at, deleted, clock
          FROM books WHERE {}",
         cond("id IN (SELECT value FROM json_each(?3))", "deleted = 0")
     )))
@@ -1472,10 +2050,31 @@ async fn rows(conn: &mut SqliteConnection, user_id: &str, scope: Scope<'_>) -> A
     .bind(&ids)
     .fetch_all(&mut *conn)
     .await?;
-    let copies: Vec<(String, String, String, String, Option<String>, bool, String)> =
+    // Copies belong to the libraries' holdings: each reaches the reader under
+    // their item for the work (the first, should there be two).
+    type CopyTuple = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        bool,
+        String,
+    );
+    let copies: Vec<CopyTuple> =
         sqlx::query_as(AssertSqlSafe(format!(
-            "SELECT id, book_id, format, location, edition_id, deleted, clock FROM copies WHERE {}",
-            cond(of_books, "deleted = 0")
+            "SELECT c.id, b.id, h.library_id, c.format, c.location, c.edition_id, c.deleted, c.clock
+             FROM copies c JOIN holdings h ON h.id = c.holding_id
+             JOIN library_owners o ON o.library_id = h.library_id AND o.user_id = ?1
+             JOIN books b ON b.id = (SELECT MIN(x.id) FROM books x
+                                     WHERE x.user_id = ?1 AND x.work_id = h.work_id AND x.deleted = 0)
+             WHERE {}",
+            if by_book {
+                "b.id IN (SELECT value FROM json_each(?3)) AND c.deleted = 0"
+            } else {
+                "c.seq > ?2 AND (?2 > 0 OR c.deleted = 0)"
+            }
         )))
         .bind(user_id)
         .bind(since)
@@ -1534,9 +2133,10 @@ async fn rows(conn: &mut SqliteConnection, user_id: &str, scope: Scope<'_>) -> A
         copies: copies
             .into_iter()
             .map(
-                |(id, book_id, format, location, edition_id, deleted, clock)| CopyRow {
+                |(id, book_id, library_id, format, location, edition_id, deleted, clock)| CopyRow {
                     id,
                     book_id,
+                    library_id,
                     format,
                     location,
                     edition_id,
@@ -1598,10 +2198,21 @@ async fn rows(conn: &mut SqliteConnection, user_id: &str, scope: Scope<'_>) -> A
 
 /// Loads a work with its people and editions. Private works and editions
 /// are only returned to their owner (`viewer`).
+/// Who is looking at works: which manual entries they may see.
+#[derive(Debug, Clone, Copy)]
+pub enum Viewer<'a> {
+    /// The shared catalog only.
+    Shared,
+    /// A reader: the shared catalog and the entries their libraries have.
+    Reader(&'a str),
+    /// Everything (an admin reviewing suggestions).
+    All,
+}
+
 pub async fn load_work(
     conn: &mut SqliteConnection,
     id: &str,
-    viewer: Option<&str>,
+    viewer: Viewer<'_>,
 ) -> sqlx::Result<Option<WorkRow>> {
     Ok(load_works(conn, &[id.to_owned()], viewer).await?.pop())
 }
@@ -1624,13 +2235,18 @@ type EditionTuple = (
 pub async fn load_works(
     conn: &mut SqliteConnection,
     ids: &[String],
-    viewer: Option<&str>,
+    viewer: Viewer<'_>,
 ) -> sqlx::Result<Vec<WorkRow>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let ids = serde_json::to_string(ids).expect("strings serialize");
-    let viewer = viewer.unwrap_or("");
+    // ?2: the reader; with none, the shared catalog only, unless ?3 (all).
+    let (reader, all) = match viewer {
+        Viewer::Shared => ("", false),
+        Viewer::Reader(u) => (u, false),
+        Viewer::All => ("", true),
+    };
     let works: Vec<(
         String,
         String,
@@ -1638,12 +2254,14 @@ pub async fn load_works(
         Option<String>,
         Option<String>,
         bool,
-    )> = sqlx::query_as(
-        "SELECT id, title, first_year, cover, owner_id, suggested FROM works
-             WHERE id IN (SELECT value FROM json_each(?1)) AND (owner_id IS NULL OR owner_id = ?2)",
-    )
+    )> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT w.id, w.title, w.first_year, w.cover, w.library_id, w.suggested FROM works w
+             WHERE w.id IN (SELECT value FROM json_each(?1)) AND (?3 OR {})",
+        work_visible_sql("w", "?2")
+    )))
     .bind(&ids)
-    .bind(viewer)
+    .bind(reader)
+    .bind(all)
     .fetch_all(&mut *conn)
     .await?;
     let people: Vec<(String, String, String)> = sqlx::query_as(
@@ -1653,13 +2271,15 @@ pub async fn load_works(
     .bind(&ids)
     .fetch_all(&mut *conn)
     .await?;
-    let editions: Vec<EditionTuple> = sqlx::query_as(
-        "SELECT work_id, id, publisher, binding, year, isbn13, pages, cover, owner_id FROM editions
-         WHERE work_id IN (SELECT value FROM json_each(?1)) AND (owner_id IS NULL OR owner_id = ?2)
-         ORDER BY work_id, year IS NULL, year, id",
-    )
+    let editions: Vec<EditionTuple> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT e.work_id, e.id, e.publisher, e.binding, e.year, e.isbn13, e.pages, e.cover, e.library_id FROM editions e
+         WHERE e.work_id IN (SELECT value FROM json_each(?1)) AND (?3 OR {})
+         ORDER BY e.work_id, e.year IS NULL, e.year, e.id",
+        edition_visible_sql("e", "?2")
+    )))
     .bind(&ids)
-    .bind(viewer)
+    .bind(reader)
+    .bind(all)
     .fetch_all(&mut *conn)
     .await?;
 
@@ -1900,7 +2520,7 @@ pub async fn download(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    changes.works = load_works(&mut tx, &work_ids, Some(user_id)).await?;
+    changes.works = load_works(&mut tx, &work_ids, Viewer::Reader(user_id)).await?;
     let books_total: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM books WHERE user_id = ? AND deleted = 0")
             .bind(user_id)

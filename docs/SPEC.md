@@ -146,8 +146,30 @@ ways; underneath they're the same kind of access:
   editor, and illustrator are separate non-author roles. Lists and covers show
   authors only; the detail page shows the others. Author sort uses the
   first-listed author's surname.
-- **Library entry** (a user's book): manual order position, active flag, tags,
-  rating (1–5 whole stars, per book), notes (per book), copies, readings.
+- **Catalog and libraries.** A **library** holds books and has one or
+  more owners, all equals. A reader's **Catalog** shows each of their books
+  once (the server keeps one item per book, whatever devices send), and
+  every book is in at least one of the libraries they own, maybe several
+  (shared with different people). Which libraries a book is in can change
+  at any time. Nobody deletes a library: owners can only leave it, and a
+  library nobody owns is removed behind the scenes. The Catalog has exactly one
+  **default library**, where new books go (added, imported or through the
+  API). Every reader starts with one, "Personal Library", so far the only
+  one: the Catalog shows its books exactly as before.
+- **What belongs to whom.** A library holds the book and its **copies**
+  (a copy is in one library; the household's copies stay with the
+  household's library). The reader's **Catalog item** is theirs alone:
+  manual order position, active flag, edited details, tags, rating (1–5
+  whole stars, per book), notes (per book), readings and progress. A
+  co-owner has their own item for each book in a shared library.
+  Removing a book takes it out of every library of the reader's; taken
+  out of one library it stays in the others, and out of its last it
+  leaves the Catalog.
+- **Manual entries** belong to the library they were entered into: its
+  owners, and the owners of any other library holding the book, can see
+  them; nobody else until an admin adds them to the shared catalog. If
+  that library goes while another still holds the book, the entry passes
+  to it.
 - **Copy:** format (hardcover, paperback, ebook, audiobook), location (free
   text), optional edition. Format and edition are chosen separately. A book is
   "owned" when it has at least one copy.
@@ -297,7 +319,7 @@ ways; underneath they're the same kind of access:
 
 - Header: cover, title, author, first publication year. A ⋯ menu with **Edit
   details** (title, author, cover upload; a personal override with "Reset to
-  catalog") and **Remove from list** (confirmation lists what will be
+  catalog") and **Remove from library** (confirmation lists what will be
   deleted; permanent).
 - Sections in order: status, rating and notes, tags, copies, reading activity.
 - Status: the same reading buttons and page edit as the Reading view; a
@@ -323,8 +345,9 @@ ways; underneath they're the same kind of access:
 - One search box for title, author, or ISBN (detected automatically). Search
   runs when you press Enter. A **Scan** button opens a live camera scanner
   (zxing-wasm, loaded on demand); typing the ISBN is the fallback.
-- Results are works with year and edition count. Books already on your list
-  are marked **On your list**; picking one offers "add another copy".
+- Results are works with year and edition count. Books already in your
+  catalog are marked **In your catalog**; picking one offers "add another
+  copy".
 - Picking a result opens a confirm sheet: edition (defaults to the scanned or
   typed ISBN's edition, otherwise "Not sure / choose later"), **I own a copy**
   (off by default; reveals format and location), and tags. Add puts the book at
@@ -366,7 +389,7 @@ A list of sections, each its own page, then **Sign out**.
 - **Import & export:** import from Goodreads (CSV), StoryGraph (CSV),
   LibraryThing (TSV/JSON), dinky.dev (JSON), or any CSV with column mapping
   (needs Title + Authors, or ISBN). Review before commit: matched / check match
-  / not found (add as manual entry or skip) / already on list (skipped, nothing
+  / not found (add as manual entry or skip) / already in catalog (skipped, nothing
   merged). Unfinished books come in inactive; read books without a date are
   finished with an unknown date; shelves become tags verbatim. Export: full
   JSON (re-importable, also into another mau instance) or simple CSV.
@@ -683,9 +706,9 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 |---|---|---|---|
 | BOOK-01 | Header | Cover, title (h1), authors, "Translated/Edited/Illustrated by *name*", "First published *year*". | C |
 | BOOK-02 | Trail | *Origin* › *title*; the origin link goes back in history when the reader came straight from it (keeping its scroll and filters). | C, B |
-| BOOK-03 | Not on the list | "This book isn't on your list." with "Back to *origin*". | C |
+| BOOK-03 | Not in the catalog | "This book isn't in your catalog." with "Back to *origin*". | C |
 | BOOK-04 | Private entry | "Only you can see this entry" (or "Suggested for the shared catalog"); ⋯ › **Suggest for shared catalog** toasts that an admin will review it. | C |
-| BOOK-05 | ⋯ menu | Edit details, (Suggest), Remove from list; closes on any click outside. | C |
+| BOOK-05 | ⋯ menu | Edit details, (Suggest), Remove from library; closes on any click outside. | C |
 | BOOK-06 | Edit details | Title, "Authors, separated by commas", cover image; saved only for this reader. "You've edited these details. Reset to catalog" undoes all three. | C |
 | BOOK-10 | Status | Pill (Active, Inactive, Finished), the progress slider (a full, fixed bar once finished), "page X of Y" (or "42%") button, "+N page(s) today" (or "+N% today"); the reading buttons (READ-16), or Re-read. | C |
 | BOOK-12 | Page editor | Current and total page with Save and Cancel. | C |
@@ -701,20 +724,20 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | BOOK-18 | Finish date | A finished reading whose finish date isn't known shows "Finished on [date] Save date" under its days (no later than today, nor before its start). Saving sets the date and logs the whole book read that day: to 100%, or to the last page (from the start when nothing was logged). Undo toast. | C |
 | BOOK-19 | Delete reading | Each reading has "Delete reading"; a dialog asks first ("…with N days of activity", and "the book is Inactive again" for the only reading), since there's no undo. Deleting an active book's current reading makes it inactive; a finished book whose readings are all deleted is Inactive. | C |
 | BOOK-31 | No progress | "No progress yet" in a reading; "No reading yet." for a never-started book. | C |
-| BOOK-33 | Remove | A dialog "Remove *title*?" listing what's deleted (readings, rating, notes, copies, tags); Remove deletes, toasts "Removed *title* from your list", and returns to the catalog. | C, B |
+| BOOK-33 | Remove | A dialog "Remove *title*?" listing what's deleted (readings, rating, notes, copies, tags); Remove deletes, toasts "Removed *title* from your library", and returns to the catalog. | C, B |
 
 ### 14.8 Add a book (`/add`)
 
 | ID | Element | Behavior | Tests |
 |---|---|---|---|
 | ADD-01 | Start | Trail *origin* › Add a book; search box "Title, author, or ISBN" with **Scan**; help text; "Can't find it? Enter it manually". | C |
-| ADD-02 | Results | Status line "[ISBN x ·] N result(s) from *source*, then *source* [· first error]"; each result: cover, title, authors, "*year* · N edition(s)" ("Year unknown"), › or **On your list**. | C, B |
+| ADD-02 | Results | Status line "[ISBN x ·] N result(s) from *source*, then *source* [· first error]"; each result: cover, title, authors, "*year* · N edition(s)" ("Year unknown"), › or **In your catalog**. | C, B |
 | ADD-03 | Bad ISBN | A mistyped check digit is caught before searching. | C, U |
 | ADD-04 | No results, errors | "No books found for "*q*"."; a failed search shows its message. | C |
 | ADD-05 | Offline | "Searching the catalog needs a connection. You can still enter a book by hand." | C |
 | ADD-10 | Sheet | Cover, title, authors · year; Edition (loading, then the provider's list; "Not sure / choose later" unless an ISBN picked one); **I own a copy** reveals Format (the edition's binding) and Location; Tags. An ISBN with one result opens it straight away. | C |
 | ADD-11 | Add | The book goes to the top of the inactive books with its tags and copy; toast "Added *title* to the top of your inactive books[, with a copy]" with View; the sheet closes, the search stays. | C, B (network) |
-| ADD-12 | Already on the list | "This book is already on your list. Add another copy, or open its page." and **Add copy**. | C |
+| ADD-12 | Already in the catalog | "This book is already in your catalog. Add another copy, or open its page." and **Add copy**. | C |
 | ADD-13 | Closing | Cancel, Escape, or a tap outside. | C |
 | ADD-14 | Offline add | "Adding from the catalog needs a connection." | C |
 | ADD-20 | Manual entry | Trail *origin* › Add a book › Enter a book (the middle step returns); the search carries over as the title (or the ISBN). | C, B |
@@ -762,7 +785,7 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | ID | Element | Behavior | Tests |
 |---|---|---|---|
 | IMP-01 | Choose | Import from (six sources), File, the note that nothing changes until confirmed, **Read file** (asks for a file if none). | C |
-| IMP-02 | Review | "N books in the file", any Google refusal note, tab chips with counts (Matched, Check match, Not found, Already on list); rows with title, authors · summary · #tags; Import checkbox, match choice, manual-or-skip, or "Skipped"; **Import N book(s)** counts what will come in. Saving shows progress, then "Imported N books, skipped M." and Done. | C, A, B (network) |
+| IMP-02 | Review | "N books in the file", any Google refusal note, tab chips with counts (Matched, Check match, Not found, Already in catalog); rows with title, authors · summary · #tags; Import checkbox, match choice, manual-or-skip, or "Skipped"; **Import N book(s)** counts what will come in. Saving shows progress, then "Imported N books, skipped M." and Done. | C, A, B (network) |
 | IMP-03 | Corrections | Edit → Title and "Authors, separated by ;" → Search; the row stays in view on its tab. An import in progress is picked up when the page opens. | C, A |
 | IMP-04 | Other CSV | Columns mapped to fields, guessed from the headers (each field once), with a sample value; Continue starts matching ("Matching books with the catalog… n of N"). | C, A |
 | IMP-05 | Offline, export | "Importing needs a connection."; Spreadsheet (CSV) and Full export (JSON) always. | C, A |
@@ -823,6 +846,7 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | SRV-03 | Rate limits on sign-in, codes, recovery, and confirmation; repeated wrong codes lock the account for a while. | A |
 | SRV-04 | Sync: field-level last-writer-wins, progress chains, tombstones, other users' rows untouchable, invalid batches rejected whole. | A, U |
 | SRV-05 | Exports contain only the reader's own books, notes included. | A |
+| SRV-17 | Catalog and libraries: every reader has a Personal Library, their default, and new books, manual entries and copies go there (or into another library they own, never anyone else's). A book in several of the reader's libraries is one item with `library_ids`; each copy names its `library_id`; `library.add` and `library.remove` put an item in another library or take it out (out of the last, it leaves). With two owners, a book in their library is an item for each (reading, rating, notes, tags their own) and its copies are shared; one owner's other libraries stay theirs. Manual entries: seen by the owners of libraries holding them, handed on when their library goes. One item per book per reader (a unique index): a second item for the same book from a device (two offline) is recorded as merged into the first, so the device drops it and its later changes (readings, ratings, tags, copies) reach the first; import skips a book already there, even twice in one file; the admin's merge merges a reader's two items. The admin's queue names who entered a suggestion; merging combines a library's holdings. Migration 13 puts every existing book, copy and manual entry in its reader's Personal Library with nothing lost. | A, U |
 | SRV-10 | `/api/v1` takes bearer tokens only and the cookie API takes cookies only; no token reaches anything outside `/api/v1`, an admin's included. | A |
 | SRV-11 | Every `/api/v1` endpoint and field checks its scope (403 `insufficient_scope` with `WWW-Authenticate`; publishing notes also needs notes:read); a book's `rating`, `notes`, `copies` and `reading` appear only with their read scopes; another reader's rows answer 404. | A |
 | SRV-16 | API books list their work's editions (books:read); a book can be added by ISBN (the shared catalog first, then the providers as a search asks them) and with a copy in the same request (copies:write), whose edition defaults to the ISBN's. A copy's edition must be one of its book's (shared or the reader's own): the API refuses another; sync stores it as an unknown edition. | A |
@@ -836,8 +860,8 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | Layer | Where | Runs with | Count (2026-11-29) |
 |---|---|---|---|
 | U: unit | `web/src/lib/*.spec.ts`, `*.svelte.test.ts` for runes modules; Rust `#[test]` | `npx vitest run`, `cargo test` | part of the counts below |
-| C: page and component | `web/src/**/*.svelte.test.ts` (jsdom, Testing Library, mock library in `web/src/test/fixtures.ts`, mock API by route) | `npx vitest run --project client` | 249 web tests in all |
-| A: API | `crates/mau-server/src/**` tests against a temporary SQLite database (`app_tests.rs`, `access_tests.rs`, and per module) | `cargo test` | 268 Rust tests |
+| C: page and component | `web/src/**/*.svelte.test.ts` (jsdom, Testing Library, mock library in `web/src/test/fixtures.ts`, mock API by route) | `npx vitest run --project client` | 250 web tests in all |
+| A: API | `crates/mau-server/src/**` tests against a temporary SQLite database (`app_tests.rs`, `access_tests.rs`, and per module) | `cargo test` | 275 Rust tests |
 | B: Firefox | `web/browser-tests/` (headless Firefox via puppeteer-core, throwaway seeded servers on free ports; axe-core for WCAG 2.1 AA) | `just browser-test` | 41 steps (+1 with `MAU_BROWSER_NETWORK=1`) |
 | E: Playwright | `web/e2e/` (Chromium) | `just e2e`, and in CI | 5 |
 

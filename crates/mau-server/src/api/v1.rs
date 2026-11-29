@@ -62,7 +62,7 @@ async fn not_found() -> ApiError {
 }
 
 fn no_book() -> ApiError {
-    ApiError::not_found("No such book on your list.")
+    ApiError::not_found("No such book in your catalog.")
 }
 
 fn bad(code: &'static str, msg: impl Into<String>) -> ApiError {
@@ -320,7 +320,7 @@ async fn load_books(
     .await?;
     let work_ids: Vec<String> = rows.iter().map(|r| r.1.clone()).collect();
     let works: HashMap<String, library::WorkRow> =
-        library::load_works(conn, &work_ids, Some(user_id))
+        library::load_works(conn, &work_ids, library::Viewer::Reader(user_id))
             .await?
             .into_iter()
             .map(|w| (w.id.clone(), w))
@@ -339,10 +339,15 @@ async fn load_books(
     }
     let mut copies: HashMap<String, Vec<Copy>> = HashMap::new();
     if auth.allows("copies:read") {
-        let rows: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(
-            "SELECT id, book_id, format, location, edition_id FROM copies WHERE user_id = ? AND deleted = 0
-             AND book_id IN (SELECT value FROM json_each(?)) ORDER BY id",
-        )
+        // The copies in the reader's libraries holding each book.
+        let rows: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT c.id, b.id, c.format, c.location, c.edition_id
+             FROM copies c JOIN holdings h ON h.id = c.holding_id
+             JOIN books b ON b.user_id = ?1 AND b.work_id = h.work_id AND b.deleted = 0
+             WHERE c.deleted = 0 AND h.library_id IN {} AND b.id IN (SELECT value FROM json_each(?2))
+             ORDER BY c.id",
+            library::owned("?1")
+        )))
         .bind(user_id)
         .bind(&ids_json)
         .fetch_all(&mut *conn)
@@ -593,9 +598,10 @@ async fn edition_by_isbn(
     work_id: &str,
     isbn: &str,
 ) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(
-        "SELECT id FROM editions WHERE work_id = ? AND isbn13 = ? AND (owner_id IS NULL OR owner_id = ?) LIMIT 1",
-    )
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT e.id FROM editions e WHERE e.work_id = ?1 AND e.isbn13 = ?2 AND {} LIMIT 1",
+        library::edition_visible_sql("e", "?3")
+    )))
     .bind(work_id)
     .bind(isbn)
     .bind(user_id)
@@ -698,7 +704,7 @@ async fn add_book(
     let isbn_work = match (&req.isbn, &wanted_isbn) {
         (Some(_), Some(isbn)) => {
             let shared: Option<String> = sqlx::query_scalar(
-                "SELECT work_id FROM editions WHERE owner_id IS NULL AND isbn13 = ? LIMIT 1",
+                "SELECT work_id FROM editions WHERE library_id IS NULL AND isbn13 = ? LIMIT 1",
             )
             .bind(isbn)
             .fetch_optional(&state.db)
@@ -760,6 +766,7 @@ async fn add_book(
                 &user_id,
                 OpKind::WorkCreate {
                     work: NewWork {
+                        library_id: None,
                         id: id.clone(),
                         title: m.title.clone(),
                         first_year: m.first_year,
@@ -783,7 +790,7 @@ async fn add_book(
     if let Some(existing) = existing {
         return Err(ApiError::conflict(
             "exists",
-            format!("That book is already on your list ({existing})."),
+            format!("That book is already in your catalog ({existing})."),
         ));
     }
     let id = new_id();
@@ -794,6 +801,7 @@ async fn add_book(
             &user_id,
             OpKind::BookCreate {
                 id: id.clone(),
+                library_id: None,
                 work_id: work_id.clone(),
                 rank,
                 added_at: now_ms(),
@@ -816,6 +824,7 @@ async fn add_book(
             &state,
             &user_id,
             OpKind::CopyCreate {
+                library_id: None,
                 id: new_id(),
                 book_id: id.clone(),
                 format: copy.format,
@@ -970,9 +979,11 @@ struct NewCopy {
 }
 
 async fn copy_answer(state: &AppState, user_id: &str, id: &str) -> ApiResult<Json<Copy>> {
-    let row: (String, String, String, Option<String>) = sqlx::query_as(
-        "SELECT id, format, location, edition_id FROM copies WHERE id = ? AND user_id = ? AND deleted = 0",
-    )
+    let row: (String, String, String, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT c.id, c.format, c.location, c.edition_id FROM copies c JOIN holdings h ON h.id = c.holding_id
+         WHERE c.id = ?1 AND c.deleted = 0 AND h.library_id IN {}",
+        library::owned("?2")
+    )))
     .bind(id)
     .bind(user_id)
     .fetch_optional(&state.db)
@@ -1001,6 +1012,7 @@ async fn add_copy(
         &state,
         &auth.user.id,
         OpKind::CopyCreate {
+            library_id: None,
             id: id.clone(),
             book_id,
             format: req.format,
@@ -1026,9 +1038,11 @@ struct EditCopy {
 }
 
 async fn live_copy(conn: &mut SqliteConnection, user_id: &str, id: &str) -> ApiResult<()> {
-    let ok: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM copies WHERE id = ? AND user_id = ? AND deleted = 0)",
-    )
+    let ok: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM copies c JOIN holdings h ON h.id = c.holding_id
+                       WHERE c.id = ?1 AND c.deleted = 0 AND h.library_id IN {})",
+        library::owned("?2")
+    )))
     .bind(id)
     .bind(user_id)
     .fetch_one(conn)
@@ -1049,10 +1063,16 @@ async fn edit_copy(
     auth.require("copies:write")?;
     let mut b = Batch::begin(&state).await?;
     live_copy(b.conn(), &auth.user.id, &id).await?;
-    let book_id: String = sqlx::query_scalar("SELECT book_id FROM copies WHERE id = ?")
-        .bind(&id)
-        .fetch_one(b.conn())
-        .await?;
+    // The reader's item for the copy's book.
+    let book_id: String = sqlx::query_scalar(
+        "SELECT b.id FROM copies c JOIN holdings h ON h.id = c.holding_id
+         JOIN books b ON b.work_id = h.work_id AND b.user_id = ? AND b.deleted = 0
+         WHERE c.id = ? ORDER BY b.id LIMIT 1",
+    )
+    .bind(&auth.user.id)
+    .bind(&id)
+    .fetch_one(b.conn())
+    .await?;
     check_edition(b.conn(), &auth.user.id, &book_id, req.edition_id.as_deref()).await?;
     b.apply(
         &state,
@@ -1155,9 +1175,10 @@ async fn status(conn: &mut SqliteConnection, user_id: &str, id: &str) -> ApiResu
         .await?
         .remove(id)
         .and_then(|mut v| v.pop());
-    let catalog_pages: Option<i64> = sqlx::query_scalar(
-        "SELECT pages FROM editions WHERE work_id = ? AND pages IS NOT NULL AND (owner_id IS NULL OR owner_id = ?) ORDER BY rowid LIMIT 1",
-    )
+    let catalog_pages: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT e.pages FROM editions e WHERE e.work_id = ?1 AND e.pages IS NOT NULL AND {} ORDER BY e.rowid LIMIT 1",
+        library::edition_visible_sql("e", "?2")
+    )))
     .bind(&work_id)
     .bind(user_id)
     .fetch_optional(&mut *conn)

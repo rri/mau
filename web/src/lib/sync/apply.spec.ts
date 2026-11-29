@@ -85,6 +85,54 @@ describe('applyOps', () => {
 		expect(d.books.get('b')!.rank).toBe('k');
 	});
 
+	it('a book in several libraries: one item; out of the last library it goes', () => {
+		const lib = (id: string, type: 'library.add' | 'library.remove', l: string): Op => ({
+			id,
+			hlc: h(2000, 'a'),
+			op: { type, book_id: 'b', library_id: l }
+		});
+		let d = applyOps(cloneData(base()), [
+			{
+				id: 'n',
+				hlc: T0,
+				op: {
+					type: 'book.create',
+					id: 'b2',
+					library_id: 'home',
+					work_id: 'w',
+					rank: 'W',
+					added_at: 0
+				}
+			},
+			lib('a1', 'library.add', 'home'),
+			lib('a2', 'library.add', 'house'),
+			{
+				id: 'k',
+				hlc: h(2000, 'a'),
+				op: {
+					type: 'copy.create',
+					id: 'k1',
+					book_id: 'b',
+					library_id: 'house',
+					format: 'Paperback',
+					location: '',
+					edition_id: null
+				}
+			}
+		]);
+		expect(d.books.get('b2')!.library_ids).toEqual(['home']);
+		expect(d.books.get('b')!.library_ids).toEqual(['home', 'house']);
+		expect(d.copies.get('k1')!.library_id).toBe('house');
+		// Out of the house: its copy goes, the book stays.
+		d = applyOps(cloneData(d), [lib('r1', 'library.remove', 'house')]);
+		expect(d.books.get('b')!.library_ids).toEqual(['home']);
+		expect(d.copies.get('k1')!.deleted).toBe(true);
+		// Out of the last: gone, with its reading.
+		d = applyOps(cloneData(d), [lib('r2', 'library.remove', 'home')]);
+		expect(d.books.get('b')!.deleted).toBe(true);
+		expect(d.readings.get('r')!.deleted).toBe(true);
+	});
+
 	it('does not change the input data', () => {
 		const d = base();
 		applyOps(cloneData(d), [tap('a1', h(2000, 'a'), T0, 0, 1)]);

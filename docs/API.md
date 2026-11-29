@@ -66,7 +66,7 @@ Hyphens and ISBN-10s are fine (`"0-14-143951-3"`).
 
 - **An ISBN mau doesn't know:** 404. Add the book by hand instead (see below).
 - **A mistyped ISBN:** 400 with `"error": "isbn"` (the check digit is wrong).
-- **A book already on the list:** 409 with `"error": "exists"`; the message
+- **A book already in the catalog:** 409 with `"error": "exists"`; the message
   includes the book's ID.
 
 **Record the copy you own at the same time.** It needs `copies:write`; tags
@@ -212,7 +212,7 @@ The fields a book includes depend on the token's scopes: no `notes` without
 | 401 | `unauthorized`, `invalid_token` | Get a new token |
 | 403 | `insufficient_scope` | Ask for the scope in `WWW-Authenticate` |
 | 404 | `not_found` | The book, copy or search result isn't there |
-| 409 | `exists`, `not_reading` | Already on the list; not being read |
+| 409 | `exists`, `not_reading` | Already in the catalog; not being read |
 | 429 | `rate_limited` | Wait a minute |
 
 Each token may make 120 requests a minute. Searches and ISBN lookups at the
@@ -256,7 +256,9 @@ Each token may make 120 requests a minute.
 
 `GET /api/v1/books?state=active|inactive|finished&limit=50&after=<next>`
 (books:read). Pages of up to 200 books, by ID; pass the answer's `next` as
-`after` for the next page (`null` at the end).
+`after` for the next page (`null` at the end). These are the reader's
+whole catalog (every library they own); books an app adds go into the
+reader's default library.
 
     {"books": [Book, …], "next": "…"}
 
@@ -312,7 +314,7 @@ plus optionally `"tags": ["…"]` and a copy you own:
   added by (`isbn`, or the search result's `isbn`), if there is one.
 
 The book goes to the top of the inactive books. Answers 201 with the Book
-(or `{"ok": true}` without books:read); 409 if it's already on the list. If
+(or `{"ok": true}` without books:read); 409 if it's already in the catalog. If
 any part is refused (a tag, the copy), nothing is added.
 
 `PATCH /api/v1/books/{id}`: `title` and `authors` (books:write; `""` and `[]`

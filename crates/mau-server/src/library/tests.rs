@@ -571,3 +571,438 @@ async fn a_new_device_downloads_its_library_in_pages_active_books_first() {
     assert_eq!(pages[1].len() as i64, crate::library::DOWNLOAD_PAGE);
     assert_eq!(pages.iter().skip(1).map(Vec::len).sum::<usize>() as i64, n);
 }
+
+// ---------------------------------------------------------------------------
+// Catalog and libraries
+
+/// The user's default library.
+async fn default_library(app: &TestApp, username: &str) -> String {
+    sqlx::query_scalar("SELECT default_library_id FROM users WHERE username = ?")
+        .bind(username)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap()
+}
+
+/// A library owned by these users (made by hand: there's no way to make
+/// one yet).
+async fn library_of(app: &TestApp, id: &str, owners: &[&str]) {
+    sqlx::query("INSERT INTO libraries (id, name, created_at, seq) VALUES (?, ?, 0, 0)")
+        .bind(id)
+        .bind(format!("Library {id}"))
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    for o in owners {
+        sqlx::query(
+            "INSERT INTO library_owners (library_id, user_id, added_at)
+             SELECT ?, id, 0 FROM users WHERE username = ?",
+        )
+        .bind(id)
+        .bind(o)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+}
+
+fn book<'a>(res: &'a Value, work: &str) -> Vec<&'a Value> {
+    res["changes"]["books"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["work_id"] == work && b["deleted"] == false)
+        .collect()
+}
+
+/// A new reader's books go into their Personal Library, their default.
+#[tokio::test]
+async fn books_go_into_the_default_library() {
+    let (app, cookie) = setup().await;
+    let lib = default_library(&app, "rri").await;
+    let name: String = sqlx::query_scalar("SELECT name FROM libraries WHERE id = ?")
+        .bind(&lib)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(name, "Personal Library");
+    let t = h(2000, "aaa");
+    let res = sync(
+        &app,
+        &cookie,
+        0,
+        json!([op("k", &t, json!({"type": "copy.create", "id": "k1", "book_id": "b1", "format": "Paperback", "location": "Hall", "edition_id": null}))]),
+    )
+    .await;
+    assert_eq!(res["changes"]["books"][0]["library_ids"], json!([lib]));
+    assert_eq!(res["changes"]["copies"][0]["library_id"], lib.as_str());
+    assert_eq!(res["changes"]["copies"][0]["book_id"], "b1");
+}
+
+/// One item, several libraries: adding a book to another library of the
+/// reader's keeps one item that says where it is; copies belong to a
+/// library; out of one library it stays, out of the last it goes.
+#[tokio::test]
+async fn one_item_in_several_libraries() {
+    let (app, cookie) = setup().await;
+    let home = default_library(&app, "rri").await;
+    library_of(&app, "lb", &["rri"]).await;
+    let t = h(2000, "aaa");
+    let res = sync(
+        &app,
+        &cookie,
+        0,
+        json!([
+            op("a1", &t, json!({"type": "library.add", "book_id": "b1", "library_id": "lb"})),
+            op("a2", &t, json!({"type": "library.add", "book_id": "b1", "library_id": "lb"})),
+            op("a3", &t, json!({"type": "copy.create", "id": "k1", "book_id": "b1", "library_id": "lb", "format": "Hardcover", "location": "Office", "edition_id": null})),
+            op("a4", &t, json!({"type": "copy.create", "id": "k2", "book_id": "b1", "format": "Ebook", "location": "", "edition_id": null})),
+        ]),
+    )
+    .await;
+    assert_eq!(res["dropped"], json!(["a2"]), "already there");
+    let items = book(&res, "w1");
+    assert_eq!(items.len(), 1, "one item");
+    let mut libs = vec![home.clone(), "lb".to_string()];
+    libs.sort();
+    assert_eq!(items[0]["library_ids"], json!(libs));
+    let copies: Vec<(String, String)> = res["changes"]["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["id"].as_str().unwrap().into(),
+                c["library_id"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
+    assert!(copies.contains(&("k1".into(), "lb".into())));
+    assert!(
+        copies.contains(&("k2".into(), home.clone())),
+        "the default library's"
+    );
+    // Out of the second library: still on the list, with the first's copy.
+    let t2 = h(3000, "aaa");
+    let res = sync(
+        &app,
+        &cookie,
+        0,
+        json!([op(
+            "r1",
+            &t2,
+            json!({"type": "library.remove", "book_id": "b1", "library_id": "lb"})
+        )]),
+    )
+    .await;
+    assert_eq!(book(&res, "w1")[0]["library_ids"], json!([home]));
+    let live: Vec<&str> = res["changes"]["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["deleted"] == false)
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(live, ["k2"]);
+    // Out of the last: gone, with its history.
+    let res = sync(
+        &app,
+        &cookie,
+        0,
+        json!([op(
+            "r2",
+            &t2,
+            json!({"type": "library.remove", "book_id": "b1", "library_id": home})
+        )]),
+    )
+    .await;
+    assert!(book(&res, "w1").is_empty());
+    assert!(res["changes"]["readings"].as_array().unwrap().is_empty());
+    // Someone else's library: never.
+    app.user("juno", false).await;
+    let theirs = default_library(&app, "juno").await;
+    let res = sync(
+        &app,
+        &cookie,
+        0,
+        json!([
+            op("n1", &t2, json!({"type": "book.create", "id": "b9", "library_id": theirs, "work_id": "w1", "rank": "U", "added_at": 2})),
+        ]),
+    )
+    .await;
+    assert_eq!(res["dropped"], json!(["n1"]));
+}
+
+/// A library two people own: a book added to it reaches both as an item of
+/// their own (reading, rating, notes, tags each their own); copies in it
+/// are shared; another library of one of them stays theirs. The same book
+/// in both of Juno's libraries is still one item for Juno.
+#[tokio::test]
+async fn co_owners_share_a_library_not_their_reading() {
+    let (app, rri) = setup().await;
+    let (_, juno) = app.user("juno", false).await;
+    let juno_home = default_library(&app, "juno").await;
+    library_of(&app, "house", &["rri", "juno"]).await;
+    shared_work(&app, "w2", "The Dispossessed").await;
+    let t = h(2000, "aaa");
+    let t1 = h(2001, "aaa");
+    sync(
+        &app,
+        &rri,
+        0,
+        json!([
+            op("c1", &t, json!({"type": "book.create", "id": "b2", "library_id": "house", "work_id": "w2", "rank": "U", "added_at": 2})),
+            op("c2", &t1, json!({"type": "book.set", "id": "b2", "fields": {"rating": 5, "notes": "mine"}})),
+            op("c3", &t1, json!({"type": "copy.create", "id": "k1", "book_id": "b2", "format": "Paperback", "location": "Hall", "edition_id": null})),
+        ]),
+    )
+    .await;
+    let seen = sync(&app, &juno, 0, json!([])).await;
+    let items = book(&seen, "w2");
+    assert_eq!(items.len(), 1);
+    let item = items[0].clone();
+    assert_ne!(item["id"], "b2", "Juno's own item");
+    assert_eq!(item["library_ids"], json!(["house"]));
+    assert_eq!(
+        (
+            item["rating"].clone(),
+            item["notes"].clone(),
+            item["active"].clone()
+        ),
+        (json!(0), json!(""), json!(false))
+    );
+    assert_eq!(seen["changes"]["copies"][0]["book_id"], item["id"]);
+    assert_eq!(seen["changes"]["copies"][0]["location"], "Hall");
+    // Juno puts it in her own library too, with a copy there: one item.
+    let jid = item["id"].as_str().unwrap().to_string();
+    let t2 = h(3000, "bbb");
+    let seen = sync(
+        &app,
+        &juno,
+        0,
+        json!([
+            op("j1", &t2, json!({"type": "library.add", "book_id": jid, "library_id": juno_home})),
+            op("j2", &t2, json!({"type": "copy.create", "id": "k2", "book_id": jid, "library_id": juno_home, "format": "Ebook", "location": "", "edition_id": null})),
+            op("j3", &t2, json!({"type": "book.set", "id": jid, "fields": {"rating": 2}})),
+        ]),
+    )
+    .await;
+    let items = book(&seen, "w2");
+    assert_eq!(items.len(), 1);
+    let mut both = vec!["house".to_string(), juno_home.clone()];
+    both.sort();
+    assert_eq!(items[0]["library_ids"], json!(both));
+    // Rri sees the shared library's copy only, and their own rating.
+    let mine = sync(&app, &rri, 0, json!([])).await;
+    let b2 = book(&mine, "w2")[0].clone();
+    assert_eq!(b2["library_ids"], json!(["house"]));
+    assert_eq!(b2["rating"], 5);
+    let copies: Vec<&str> = mine["changes"]["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(copies, ["k1"]);
+    // Juno can't touch a library she doesn't own.
+    let rri_home = default_library(&app, "rri").await;
+    let res = sync(
+        &app,
+        &juno,
+        0,
+        json!([op(
+            "j4",
+            &t2,
+            json!({"type": "library.add", "book_id": jid, "library_id": rri_home})
+        )]),
+    )
+    .await;
+    assert_eq!(res["dropped"], json!(["j4"]));
+    // Rri removes it from the house: Juno keeps it in her own library.
+    let t3 = h(4000, "aaa");
+    sync(
+        &app,
+        &rri,
+        0,
+        json!([op(
+            "r1",
+            &t3,
+            json!({"type": "library.remove", "book_id": "b2", "library_id": "house"})
+        )]),
+    )
+    .await;
+    let seen = sync(&app, &juno, 0, json!([])).await;
+    let items = book(&seen, "w2");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["library_ids"], json!([juno_home]));
+    assert_eq!(items[0]["rating"], 2);
+    assert!(book(&sync(&app, &rri, 0, json!([])).await, "w2").is_empty());
+}
+
+/// A manual entry belongs to the library it was entered into: its owners
+/// see it, and so does anyone whose library holds it; nobody else. It
+/// outlives that library while another still holds it.
+#[tokio::test]
+async fn manual_entries_belong_to_libraries() {
+    let app = TestApp::new().await;
+    let (_, rri) = app.user("rri", false).await;
+    let (_, juno) = app.user("juno", false).await;
+    let (_, stranger) = app.user("stranger", false).await;
+    library_of(&app, "house", &["rri", "juno"]).await;
+    let t = h(1000, "aaa");
+    let t1 = h(1001, "aaa");
+    sync(
+        &app,
+        &rri,
+        0,
+        json!([
+            op("w", &t, json!({"type": "work.create", "work": {"id": "mw", "library_id": "house", "title": "Family Recipes", "first_year": null, "people": [{"name": "Grandma", "role": "author"}], "edition": {"id": "me", "publisher": "Home", "binding": "Hardcover", "year": null, "isbn13": null, "pages": 90}}})),
+            op("b", &t1, json!({"type": "book.create", "id": "b1", "library_id": "house", "work_id": "mw", "rank": "V", "added_at": 1})),
+        ]),
+    )
+    .await;
+    let (library, added_by): (String, String) = sqlx::query_as(
+        "SELECT w.library_id, u.username FROM works w JOIN users u ON u.id = w.added_by WHERE w.id = 'mw'",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!((library.as_str(), added_by.as_str()), ("house", "rri"));
+    let seen = sync(&app, &juno, 0, json!([])).await;
+    let work = seen["changes"]["works"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == "mw")
+        .expect("Juno sees the entry")
+        .clone();
+    assert_eq!(work["title"], "Family Recipes");
+    assert_eq!(work["private"], true);
+    assert_eq!(work["editions"][0]["id"], "me");
+    // A stranger can't add it, nor see it.
+    let res = sync(
+        &app,
+        &stranger,
+        0,
+        json!([op(
+            "s",
+            &t1,
+            json!({"type": "book.create", "id": "bs", "work_id": "mw", "rank": "V", "added_at": 1})
+        )]),
+    )
+    .await;
+    assert_eq!(res["dropped"], json!(["s"]));
+    // Juno keeps it in her own library too; then the house goes (both
+    // leave): the entry passes to Juno's library, edition and all.
+    let jid = book(&seen, "mw")[0]["id"].as_str().unwrap().to_string();
+    let juno_home = default_library(&app, "juno").await;
+    sync(
+        &app,
+        &juno,
+        0,
+        json!([op(
+            "j",
+            &t1,
+            json!({"type": "library.add", "book_id": jid, "library_id": juno_home})
+        )]),
+    )
+    .await;
+    sqlx::query("DELETE FROM library_owners WHERE library_id = 'house'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let after: (String, String) = sqlx::query_as(
+        "SELECT w.library_id, e.library_id FROM works w JOIN editions e ON e.work_id = w.id WHERE w.id = 'mw'",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(after, (juno_home.clone(), juno_home));
+    let seen = sync(&app, &juno, 0, json!([])).await;
+    assert_eq!(book(&seen, "mw").len(), 1);
+    // The house itself is gone. (Taking its owners' items with it when they
+    // leave is phase 3's: leaving goes through the server, not a raw delete.)
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM libraries WHERE id = 'house'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+/// Two devices offline add the same book: the server keeps one item. The
+/// second's ID is merged into the first, so the device drops it, and what
+/// the device did to it (a reading, a rating, a tag, a copy) lands on the
+/// one item, then and later.
+#[tokio::test]
+async fn one_item_per_book_even_from_two_offline_devices() {
+    let (app, cookie) = setup().await;
+    // The device has synced before: it asks for what changed since.
+    let since = sync(&app, &cookie, 0, json!([])).await["changes"]["seq"]
+        .as_i64()
+        .unwrap();
+    let t = h(5000, "dev2");
+    let t1 = h(5001, "dev2");
+    let res = sync(
+        &app,
+        &cookie,
+        since,
+        json!([
+            op("d1", &t, json!({"type": "book.create", "id": "b9", "work_id": "w1", "rank": "U", "added_at": 5})),
+            op("d2", &t1, json!({"type": "reading.create", "id": "r9", "book_id": "b9", "started_on": "2026-11-05", "total": 200})),
+            op("d3", &t1, json!({"type": "book.set", "id": "b9", "fields": {"rating": 3}})),
+            op("d4", &t1, json!({"type": "tag.set", "book_id": "b9", "tag": "sf", "present": true})),
+            op("d5", &t1, json!({"type": "copy.create", "id": "k9", "book_id": "b9", "format": "Ebook", "location": "", "edition_id": null})),
+        ]),
+    )
+    .await;
+    assert_eq!(res["dropped"], json!([]), "{res}");
+    let b9 = res["changes"]["books"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == "b9")
+        .expect("the device hears about its book")
+        .clone();
+    assert_eq!(b9["deleted"], true);
+    let items = book(&res, "w1");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], "b1");
+    assert_eq!(items[0]["rating"], 3);
+    let r9 = res["changes"]["readings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "r9")
+        .unwrap()
+        .clone();
+    assert_eq!(r9["book_id"], "b1");
+    assert_eq!(res["changes"]["tags"][0]["book_id"], "b1");
+    assert_eq!(res["changes"]["copies"][0]["book_id"], "b1");
+    // A later change the device makes to its old ID still lands.
+    let res = sync(
+        &app,
+        &cookie,
+        0,
+        json!([op(
+            "d6",
+            &h(6000, "dev2"),
+            json!({"type": "book.set", "id": "b9", "fields": {"notes": "from the other device"}})
+        )]),
+    )
+    .await;
+    assert_eq!(book(&res, "w1")[0]["notes"], "from the other device");
+    // And the database holds one live item per book, whatever happens.
+    let dup = sqlx::query(
+        "INSERT INTO books (id, user_id, work_id, rank, added_at, seq) SELECT 'bx', user_id, 'w1', 'V', 0, 0 FROM books WHERE id = 'b1'",
+    )
+    .execute(&app.state.db)
+    .await;
+    assert!(
+        dup.unwrap_err()
+            .as_database_error()
+            .unwrap()
+            .is_unique_violation()
+    );
+}

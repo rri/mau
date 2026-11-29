@@ -121,13 +121,13 @@ describe('Import', () => {
 		).toBeInTheDocument();
 
 		const tabs = screen.getAllByRole('button', {
-			name: /^(Matched|Check match|Not found|Already on list) \d/
+			name: /^(Matched|Check match|Not found|Already in catalog) \d/
 		});
 		expect(tabs.map((t) => t.textContent)).toEqual([
 			'Matched 1',
 			'Check match 1',
 			'Not found 1',
-			'Already on list 1'
+			'Already in catalog 1'
 		]);
 		expect(screen.getByText('Dune').closest('li')).toHaveTextContent(
 			'A. Author · read 2026-10-20 · #sf #classic'
@@ -151,7 +151,7 @@ describe('Import', () => {
 		await userEvent.click(screen.getByRole('button', { name: 'Not found 1' }));
 		await userEvent.selectOptions(screen.getByRole('combobox', { name: 'What to do' }), 'Skip');
 		expect(go()).toHaveTextContent('Import 2 books');
-		await userEvent.click(screen.getByRole('button', { name: 'Already on list 1' }));
+		await userEvent.click(screen.getByRole('button', { name: 'Already in catalog 1' }));
 		expect(screen.getByText('Middlemarch').closest('li')).toHaveTextContent('Skipped');
 
 		await userEvent.click(go());

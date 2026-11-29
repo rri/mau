@@ -1601,3 +1601,110 @@ mean co-owning a library with specific people, so what was called Sharing
   pages (a book's page included) in light and dark
   at two widths (a dark scheme for them needed `openBrowser({ dark })`,
   since they follow only the system's).
+
+## Catalog and Library (2026-11-29)
+
+Phase 1 of co-owned libraries, asked by the user: split the Catalog from
+the Library; books belong to libraries; the Catalog shows the books of
+all its libraries; a library may have several owners; every Catalog has
+exactly one default library; nothing visible changes but wording. Then,
+before it was committed: every book entered must belong to a library
+(manual entries too), and one book can be in several libraries of the
+same Catalog at once, perhaps shared with different people, while the
+reader still sees one item.
+
+- **One item per book, held by libraries.** A reader's Catalog item
+  (`books`, unchanged) is theirs: place in Reading, active, rating, notes,
+  edited details, tags, readings and progress. A library *holds* a work
+  (`holdings`: one live row per library and work), and copies belong to a
+  holding, so a household's copies stay with the household's library. An
+  item is in every library of the reader's that holds its work; devices
+  get those as the book's `library_ids`, and each copy's `library_id`.
+  (A first version split each book into a library part and a reader part
+  per library; with a book in two libraries that meant two readings and
+  two ratings of one book, so it went before it was committed.)
+- **Edited details stay the reader's** (title, authors, cover), as they
+  always were ("per-user overrides only that user sees"): with a book in
+  two libraries there'd be no one library's version to show.
+- **Co-owners each get an item.** When a library comes to hold a work,
+  every owner without an item for it gets one (inactive, at the top of
+  their inactive books); everyone's item is sent again, since the
+  libraries it's in changed. Nobody can make a library with two owners
+  yet (phase 3); tests do it by hand.
+- **New operations:** `library.add` and `library.remove` (a book into
+  another of the reader's libraries, or out of one); `book.create`,
+  `copy.create` and a manual entry's `work.create` take an optional
+  `library_id` (one the reader owns; else dropped), the default library
+  when left out, and for a copy, the default library if it holds the book,
+  else the first that does. `book.delete` takes the book out of every
+  library of the reader's. Out of its last library an item leaves the
+  catalog with its history, as Remove always did. Devices don't send the
+  new ones yet (phase 2); the server and the app's local copy handle them.
+- **Manual entries belong to libraries,** not people (`works.library_id`,
+  `editions.library_id`, NULL for the shared catalog; `works.added_by`
+  for who typed it, which the admin's queue shows). They're seen by the
+  owners of the library they were entered into and by anyone whose
+  library holds the work (a private edition: also anyone with a copy of
+  it). Before, a manual entry belonged to its reader: a co-owner couldn't
+  have seen it, and deleting the reader's account would have taken it,
+  and every co-owner's book of it, along. Now, when its library goes, an
+  entry still held elsewhere passes to such a library (a trigger), with
+  its editions.
+- **The admin's merge** moves holdings to the shared work too; a library
+  holding both keeps one holding, with the copies of both. A reader who had
+  both items keeps one, the other merged in.
+- **One item per book, enforced by the server** (the user's call). Only the
+  app kept a reader from adding a book twice, so two devices adding the
+  same book offline made two items; with copies belonging to the library's
+  one holding of the book, the two would have shared their copies. Now a
+  unique index allows one live item per reader and work. A second
+  `book.create` for a work the reader has isn't made: its ID is recorded
+  as a removed item `merged_into` the first, so the device drops it, and
+  any operation naming that ID (a reading, a rating, a tag, a copy, later
+  ones too) is applied to the first. The creation's own fields aren't
+  merged: they're defaults, not anything the reader chose. Import skips a
+  book already there, even one twice in the same file.
+- **Merging two items** (the migration's existing duplicates, the admin's
+  merge): the earlier item stays, with its place in Reading; readings and
+  tags move over; of the other fields, what was set on the duplicate (a
+  rating, notes, active, edited details) comes along where it's the later
+  change, and a default never erases a value (a later empty rating doesn't
+  undo an earlier 4).
+- **Libraries are never deleted by anyone** (the user's call): owners can
+  only leave; a library nobody owns goes behind the scenes (the trigger).
+- **Leaving a library, for phase 3** (the user's call): the leaver is asked
+  what to do with all of the library's books, not only those in no other
+  library of theirs: move them, with their copies, into one of their
+  libraries (copies of a book already held there join that holding; a book
+  already in the catalog stays one item), or move them without copies,
+  either all of them or only those with the leaver's data on them (active,
+  finished, rated, with notes); the rest leave their catalog.
+- **Every reader always has a default library:** a trigger on `users` gives
+  each new reader a "Personal Library", owned by them alone, as their
+  default, wherever the account is made. Another deletes a library when
+  its last owner goes, with its holdings and copies. (Taking owners' items
+  out when they leave a library is phase 3's: leaving will go through the
+  server.)
+- **The migration** (13) merges any duplicate items (above), adds a unique
+  index for one per book, adds libraries, owners, defaults and holdings, and
+  rebuilds `copies`, `works` and `editions` (SQLite can't drop a column
+  with a foreign key; dropping those tables with foreign keys on would
+  cascade into books and readings, so the file is `-- no-transaction`,
+  turns foreign keys off, works in its own transaction and turns them on
+  again). Every live book is held by its reader's Personal Library; its
+  copies go to that holding (a removed book's copies, long gone from
+  devices, go with it); manual entries and private editions go to their
+  reader's library. Checked by a test from a database at migration 12, the
+  foreign-key check, and the user's own database run by the deployed
+  version and this one side by side: the full sync, every page of a new
+  device's download and the export came out identical but for the new
+  library fields. The deploy script copies the database first and puts
+  it back if the new version doesn't come up.
+- **Wording:** "Remove from list" became **Remove from library**, and "on
+  your list" became "in your catalog" where it means "you have this book
+  already" (Add's results and sheet, the book page, Import's "Already in
+  catalog", the API's messages).
+- **Left for later phases:** devices aren't told about libraries yet (their
+  names, which is the default), nor offered a way to choose one (phase 2);
+  leaving a co-owned library, and removing a book from one without
+  deleting a co-owner's history of it (phase 3).

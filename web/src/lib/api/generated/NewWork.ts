@@ -2,4 +2,9 @@
 import type { NewEdition } from "./NewEdition.ts";
 import type { Person } from "./Person.ts";
 
-export type NewWork = { id: string, title: string, first_year: number | null, people: Array<Person>, edition: NewEdition | null, };
+export type NewWork = { id: string, 
+/**
+ * The library the entry belongs to: one of the reader's; their default
+ * when left out.
+ */
+library_id?: string, title: string, first_year: number | null, people: Array<Person>, edition: NewEdition | null, };

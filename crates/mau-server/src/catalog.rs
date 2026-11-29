@@ -377,7 +377,7 @@ pub async fn ensure_candidate(
 
     // Already in the shared catalog, by source or by the wanted ISBN?
     let existing: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM works WHERE owner_id IS NULL AND source = ? AND source_id = ?",
+        "SELECT id FROM works WHERE library_id IS NULL AND source = ? AND source_id = ?",
     )
     .bind(&c.provider)
     .bind(&c.source_id)
@@ -387,7 +387,7 @@ pub async fn ensure_candidate(
         (Some(id), _) => Some(id),
         (None, Some(isbn)) => {
             sqlx::query_scalar(
-                "SELECT work_id FROM editions WHERE owner_id IS NULL AND isbn13 = ? LIMIT 1",
+                "SELECT work_id FROM editions WHERE library_id IS NULL AND isbn13 = ? LIMIT 1",
             )
             .bind(isbn)
             .fetch_optional(&state.db)
@@ -458,7 +458,7 @@ pub async fn ensure_candidate(
     for e in &editions {
         if let Some(isbn) = &e.isbn13 {
             let known: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM editions WHERE owner_id IS NULL AND isbn13 = ?)",
+                "SELECT EXISTS(SELECT 1 FROM editions WHERE library_id IS NULL AND isbn13 = ?)",
             )
             .bind(isbn)
             .fetch_one(&mut *tx)
@@ -495,7 +495,7 @@ pub async fn ensure_candidate(
         .execute(&mut *tx)
         .await?;
     }
-    let work = library::load_work(&mut tx, &work_id, None)
+    let work = library::load_work(&mut tx, &work_id, library::Viewer::Shared)
         .await?
         .ok_or_else(|| ApiError::internal("work vanished"))?;
     tx.commit().await?;
@@ -530,7 +530,7 @@ pub async fn work(
     Path(id): Path<String>,
 ) -> ApiResult<Json<WorkRow>> {
     let mut conn = state.db.acquire().await?;
-    library::load_work(&mut conn, &id, Some(&s.user.id))
+    library::load_work(&mut conn, &id, library::Viewer::Reader(&s.user.id))
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("No such book in the catalog."))
@@ -594,7 +594,7 @@ pub async fn similar(
     let mut ids: Vec<String> = Vec::new();
     for p in patterns.iter().take(6) {
         let found: Vec<(String, String)> = sqlx::query_as(
-            "SELECT id, title FROM works WHERE owner_id IS NULL AND lower(title) LIKE ? LIMIT 20",
+            "SELECT id, title FROM works WHERE library_id IS NULL AND lower(title) LIKE ? LIMIT 20",
         )
         .bind(p)
         .fetch_all(&state.db)
@@ -608,7 +608,7 @@ pub async fn similar(
     let mut out = Vec::new();
     let mut conn = state.db.acquire().await?;
     for id in ids.into_iter().take(5) {
-        if let Some(w) = library::load_work(&mut conn, &id, None).await? {
+        if let Some(w) = library::load_work(&mut conn, &id, library::Viewer::Shared).await? {
             out.push(SimilarWork {
                 authors: w
                     .people
@@ -635,9 +635,12 @@ pub async fn suggest(
 ) -> ApiResult<Json<crate::auth::handlers::Ok_>> {
     let mut tx = state.db.begin().await?;
     let seq = library::next_seq(&mut tx).await?;
-    let n = sqlx::query(
-        "UPDATE works SET suggested = 1, seq = ? WHERE id = ? AND owner_id = ? AND suggested = 0",
-    )
+    // Any manual entry the reader's libraries have.
+    let n = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE works SET suggested = 1, seq = ?1 WHERE id = ?2 AND library_id IS NOT NULL AND suggested = 0
+         AND {}",
+        library::work_visible_sql("works", "?3")
+    )))
     .bind(seq)
     .bind(&id)
     .bind(&s.user.id)

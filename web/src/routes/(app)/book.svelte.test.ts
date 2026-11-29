@@ -59,10 +59,10 @@ describe('Book page: header', () => {
 		).toBeInTheDocument();
 	});
 
-	it('BOOK-03 a book that isn’t on the list says so, with the way back', () => {
+	it('BOOK-03 a book that isn’t in the catalog says so, with the way back', () => {
 		useLibrary();
 		open('nope');
-		expect(screen.getByText("This book isn't on your list.")).toBeInTheDocument();
+		expect(screen.getByText("This book isn't in your catalog.")).toBeInTheDocument();
 		expect(screen.getByRole('link', { name: 'Back to Catalog' })).toHaveAttribute(
 			'href',
 			'/catalog'
@@ -446,7 +446,7 @@ describe('Book page: activity and removal', () => {
 		useLibrary();
 		open('lhod');
 		await userEvent.click(screen.getByRole('button', { name: 'More actions' }));
-		await userEvent.click(screen.getByRole('menuitem', { name: 'Remove from list' }));
+		await userEvent.click(screen.getByRole('menuitem', { name: 'Remove from library' }));
 		const dialog = screen.getByRole('dialog', { name: 'Remove The Left Hand of Darkness?' });
 		expect(dialog).toHaveTextContent(
 			"This permanently deletes 1 reading with their activity, your rating, notes, 1 copy and 2 tags. This can't be undone."
@@ -455,10 +455,10 @@ describe('Book page: activity and removal', () => {
 		expect(dialog).not.toBeInTheDocument();
 		expect(library.view.books.get('lhod')!.deleted).toBe(false);
 		await userEvent.click(screen.getByRole('button', { name: 'More actions' }));
-		await userEvent.click(screen.getByRole('menuitem', { name: 'Remove from list' }));
+		await userEvent.click(screen.getByRole('menuitem', { name: 'Remove from library' }));
 		await userEvent.click(screen.getByRole('button', { name: 'Remove' }));
 		expect(library.view.books.get('lhod')!.deleted).toBe(true);
-		expect(toasts.current?.message).toBe('Removed The Left Hand of Darkness from your list');
+		expect(toasts.current?.message).toBe('Removed The Left Hand of Darkness from your library');
 		expect(nav.goto).toHaveBeenCalledWith('/catalog', { replaceState: true });
 	});
 });

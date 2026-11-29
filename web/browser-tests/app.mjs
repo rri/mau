@@ -137,7 +137,7 @@ export async function run() {
 
 		await step('Book page: Escape closes the remove dialog and nothing is removed', async () => {
 			await click('button[aria-label="More actions"]');
-			await click('[role=menuitem]', 'Remove from list');
+			await click('[role=menuitem]', 'Remove from library');
 			await until("This can't be undone.");
 			await page.keyboard.press('Escape');
 			await b.gone("This can't be undone.");
@@ -145,9 +145,9 @@ export async function run() {
 
 		await step('Book page: removing returns to the catalog with a toast', async () => {
 			await click('button[aria-label="More actions"]');
-			await click('[role=menuitem]', 'Remove from list');
+			await click('[role=menuitem]', 'Remove from library');
 			await click('.dialog button', 'Remove');
-			await until('Removed Piranesi from your list');
+			await until('Removed Piranesi from your library');
 			// The toast shows as the navigation starts; give it a moment to land.
 			for (let i = 0; i < 30 && new URL(page.url()).pathname !== '/catalog'; i++) await sleep(100);
 			if (new URL(page.url()).pathname !== '/catalog') throw new Error(page.url());

@@ -543,7 +543,7 @@ async fn match_row(
         && exported_source_ok(provider, id)
     {
         let local: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM works WHERE owner_id IS NULL AND source = ? AND source_id = ?",
+            "SELECT id FROM works WHERE library_id IS NULL AND source = ? AND source_id = ?",
         )
         .bind(provider)
         .bind(id)
@@ -567,7 +567,7 @@ async fn match_row(
     // Something already in the shared catalog with this ISBN.
     if let Some(isbn) = &row.isbn13 {
         let local: Option<String> = sqlx::query_scalar(
-            "SELECT work_id FROM editions WHERE owner_id IS NULL AND isbn13 = ? LIMIT 1",
+            "SELECT work_id FROM editions WHERE library_id IS NULL AND isbn13 = ? LIMIT 1",
         )
         .bind(isbn)
         .fetch_optional(&state.db)
@@ -1104,9 +1104,13 @@ async fn save(
         }
     }
 
-    // Phase 2: the library rows, in one transaction.
+    // Phase 2: the library rows, in one transaction, into the reader's
+    // default library.
     let mut tx = state.db.begin().await?;
     let seq = library::next_seq(&mut tx).await?;
+    let into = library::library_for(&mut tx, user_id, None)
+        .await?
+        .ok_or_else(|| ApiError::internal("a reader without a default library"))?;
     let ranks = ranks_for(&mut tx, user_id, plans.len()).await?;
     let mut clock = state.clock.lock().unwrap().now(now_ms() as u64);
     let mut next_hlc = || {
@@ -1114,6 +1118,7 @@ async fn save(
         clock.counter = clock.counter.saturating_add(1);
         h
     };
+    let mut already = 0;
     for ((i, plan), rank) in plans.iter().zip(ranks) {
         let row = &rows[*i];
         let full = mau.as_ref().map(|m| &m[*i]);
@@ -1133,10 +1138,11 @@ async fn save(
                         .collect(),
                 };
                 let people = library::clean_people(&people).unwrap_or_default();
-                sqlx::query("INSERT INTO works (id, title, first_year, owner_id, source, created_at, seq) VALUES (?, ?, ?, ?, 'import', ?, ?)")
+                sqlx::query("INSERT INTO works (id, title, first_year, library_id, added_by, source, created_at, seq) VALUES (?, ?, ?, ?, ?, 'import', ?, ?)")
                     .bind(&id)
                     .bind(row.title.chars().take(300).collect::<String>())
                     .bind(row.year)
+                    .bind(&into)
                     .bind(user_id)
                     .bind(now_ms())
                     .bind(seq)
@@ -1169,12 +1175,25 @@ async fn save(
                     None => vec![],
                 };
                 for e in &editions {
-                    library::insert_edition(&mut tx, &id, Some(user_id), e, seq).await?;
+                    library::insert_edition(&mut tx, &id, Some(&into), e, seq).await?;
                 }
                 id
             }
         };
 
+        // One item per book: already in the catalog (or twice in the file),
+        // it's skipped.
+        let have: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM books WHERE user_id = ? AND work_id = ? AND deleted = 0)",
+        )
+        .bind(user_id)
+        .bind(&work_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if have {
+            already += 1;
+            continue;
+        }
         let h = next_hlc();
         let book_id = new_id();
         let clock_json = serde_json::to_string(
@@ -1187,6 +1206,10 @@ async fn save(
         let active = full.is_some_and(|b| {
             b.active && b.readings.last().is_some_and(|r| r.finished_on.is_none())
         });
+        let added_at = full
+            .map(|b| b.added_at)
+            .or(row.added_at)
+            .unwrap_or_else(now_ms);
         sqlx::query(
             "INSERT INTO books (id, user_id, work_id, rank, active, rating, notes, title_override, authors_override, added_at, clock, seq)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1200,11 +1223,13 @@ async fn save(
         .bind(row.notes.chars().take(20_000).collect::<String>())
         .bind(full.and_then(|b| b.title_override.clone()))
         .bind(full.and_then(|b| b.authors_override.as_ref()).map(|a| serde_json::to_string(a).unwrap()))
-        .bind(full.map(|b| b.added_at).or(row.added_at).unwrap_or_else(now_ms))
+        .bind(added_at)
         .bind(&clock_json)
         .bind(seq)
         .execute(&mut *tx)
         .await?;
+        let (holding, _) = library::hold(&mut tx, &into, &work_id, added_at, seq).await?;
+        library::items_for_owners(&mut tx, &into, &work_id, added_at, seq).await?;
 
         let mut tags: Vec<String> = row
             .tags
@@ -1263,10 +1288,9 @@ async fn save(
                 }
                 None => None,
             };
-            sqlx::query("INSERT INTO copies (id, book_id, user_id, format, location, edition_id, clock, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+            sqlx::query("INSERT INTO copies (id, holding_id, format, location, edition_id, clock, seq) VALUES (?, ?, ?, ?, ?, ?, ?)")
                 .bind(new_id())
-                .bind(&book_id)
-                .bind(user_id)
+                .bind(&holding)
                 .bind(format)
                 .bind(location)
                 .bind(edition)
@@ -1355,7 +1379,8 @@ async fn save(
                 .await?;
         }
     }
-    let imported = plans.len();
+    let imported = plans.len() - already;
+    let skipped = skipped + already;
     tx.commit().await?;
     {
         let mut c = state.clock.lock().unwrap();
@@ -1617,6 +1642,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_same_book_twice_in_a_file_is_one_item() {
+        let app = TestApp::new().await;
+        let none: Vec<crate::providers::ProviderConfig> = vec![];
+        crate::settings::set(&app.state.db, "providers", &none)
+            .await
+            .unwrap();
+        // A shared work both rows match by ISBN.
+        for q in [
+            "INSERT INTO works (id, title, created_at, seq) VALUES ('w', 'Piranesi', 0, 0)",
+            "INSERT INTO work_people (work_id, position, name, role) VALUES ('w', 0, 'Susanna Clarke', 'author')",
+            "INSERT INTO editions (id, work_id, isbn13, seq) VALUES ('e', 'w', '9781635575637', 0)",
+        ] {
+            sqlx::query(q).execute(&app.state.db).await.unwrap();
+        }
+        let (_, cookie) = app.user("rri", false).await;
+        let csv = "Book Id,Title,Author,Additional Authors,ISBN,ISBN13,My Rating,Publisher,Binding,Number of Pages,Year Published,Original Publication Year,Date Read,Date Added,Bookshelves,Exclusive Shelf,My Review,Private Notes,Read Count,Owned Copies
+1,Piranesi,Susanna Clarke,,,\"=\"\"9781635575637\"\"\",4,,,,,,,2026/09/28,,read,,,1,0
+2,Piranesi (Hardback),Susanna Clarke,,,\"=\"\"9781635575637\"\"\",0,,,,,,,2026/09/29,,to-read,,,0,0
+";
+        let res = run_import(&app, &cookie, "goodreads", csv).await;
+        assert_eq!(res["done"], json!({ "imported": 1, "skipped": 1 }), "{res}");
+        let live: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM books WHERE work_id = 'w' AND deleted = 0")
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(live, 1);
+    }
+
+    #[tokio::test]
     async fn goodreads_import_then_mau_round_trip() {
         let app = TestApp::new().await;
         // No providers: every row becomes a manual (private) entry, offline.
@@ -1829,7 +1884,7 @@ mod tests {
             .collect();
         assert_eq!(isbns, [json!("9780380003471")], "{lathe}");
         let made_up: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM editions WHERE isbn13 = '9780000000002' AND owner_id IS NULL",
+            "SELECT count(*) FROM editions WHERE isbn13 = '9780000000002' AND library_id IS NULL",
         )
         .fetch_one(&app.state.db)
         .await
@@ -1838,7 +1893,7 @@ mod tests {
         for title in ["Zine No. 4", "Cosmos", "Google Book", "Odd ID"] {
             assert_eq!(work(title)["private"], true, "{title}");
         }
-        let shared: i64 = sqlx::query_scalar("SELECT count(*) FROM works WHERE owner_id IS NULL")
+        let shared: i64 = sqlx::query_scalar("SELECT count(*) FROM works WHERE library_id IS NULL")
             .fetch_one(&app.state.db)
             .await
             .unwrap();
@@ -1882,7 +1937,7 @@ mod tests {
             .post("/api/sync", json!({ "since": 0, "ops": [] }), Some(&other))
             .await;
         assert_eq!(sync["changes"]["works"][0]["title"], "The Lathe of Heaven");
-        let shared: i64 = sqlx::query_scalar("SELECT count(*) FROM works WHERE owner_id IS NULL")
+        let shared: i64 = sqlx::query_scalar("SELECT count(*) FROM works WHERE library_id IS NULL")
             .fetch_one(&app.state.db)
             .await
             .unwrap();

@@ -5,7 +5,7 @@ import type { NewWork } from "./NewWork.ts";
 import type { ReadingFields } from "./ReadingFields.ts";
 import type { Unit } from "./Unit.ts";
 
-export type OpKind = { "type": "book.create", id: string, work_id: string, rank: string, added_at: number, } | { "type": "book.set", id: string, fields: BookFields, } | { "type": "book.delete", id: string, } | { "type": "tag.set", book_id: string, tag: string, present: boolean, } | { "type": "copy.create", id: string, book_id: string, format: string, location: string, edition_id: string | null, } | { "type": "copy.set", id: string, fields: CopyFields, } | { "type": "copy.delete", id: string, } | { "type": "reading.create", id: string, book_id: string, started_on: string, 
+export type OpKind = { "type": "book.create", id: string, library_id?: string, work_id: string, rank: string, added_at: number, } | { "type": "book.set", id: string, fields: BookFields, } | { "type": "book.delete", id: string, } | { "type": "library.add", book_id: string, library_id: string, } | { "type": "library.remove", book_id: string, library_id: string, } | { "type": "tag.set", book_id: string, tag: string, present: boolean, } | { "type": "copy.create", id: string, book_id: string, library_id?: string, format: string, location: string, edition_id: string | null, } | { "type": "copy.set", id: string, fields: CopyFields, } | { "type": "copy.delete", id: string, } | { "type": "reading.create", id: string, book_id: string, started_on: string, 
 /**
  * 100 for a percent reading.
  */

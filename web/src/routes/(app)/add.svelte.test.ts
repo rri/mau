@@ -149,7 +149,7 @@ describe('Add a book: search', () => {
 		).toBeInTheDocument();
 	});
 
-	it('ADD-06 a book already on the list is marked', async () => {
+	it('ADD-06 a book already in the catalog is marked', async () => {
 		mockApi({
 			'GET /catalog/search': {
 				isbn: null,
@@ -160,7 +160,7 @@ describe('Add a book: search', () => {
 		});
 		render(Add);
 		await search('dune');
-		expect(screen.getByText('On your list')).toBeInTheDocument();
+		expect(screen.getByText('In your catalog')).toBeInTheDocument();
 	});
 });
 
@@ -222,7 +222,7 @@ describe('Add a book: confirm sheet', () => {
 		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
-	it('ADD-12 for a book already on the list, the sheet adds another copy', async () => {
+	it('ADD-12 for a book already in the catalog, the sheet adds another copy', async () => {
 		mockApi({
 			'GET /catalog/search': {
 				isbn: null,
@@ -242,7 +242,7 @@ describe('Add a book: confirm sheet', () => {
 		await userEvent.click(screen.getByRole('button', { name: /Left Hand/ }));
 		const sheet = await screen.findByRole('dialog');
 		expect(sheet).toHaveTextContent(
-			'This book is already on your list. Add another copy, or open its page.'
+			'This book is already in your catalog. Add another copy, or open its page.'
 		);
 		expect(within(sheet).getByRole('link', { name: 'open its page' })).toHaveAttribute(
 			'href',
