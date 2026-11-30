@@ -79,8 +79,8 @@ need `tags:write`:
         "copy": {"format": "Paperback", "location": "Living room"}
       }'
 
-    "copies": [{"id": "…", "format": "Paperback", "location": "Living room",
-                "edition_id": "01a21f23-8d61-…"}]
+    "copies": [{"id": "…", "library_id": "…", "format": "Paperback",
+                "location": "Living room", "edition_id": "01a21f23-8d61-…"}]
 
 The copy's `edition_id` is the edition with the ISBN you sent: here the 2003
 Penguin paperback. A barcode scanner app needs only this one request per book.
@@ -121,7 +121,8 @@ book or later:
       $MAU/api/v1/books/$BOOK/copies -d '{"format": "Ebook", "edition_id": "01a21f23-ffa7-…"}'
 
     201 Created
-    {"id": "$COPY", "format": "Ebook", "location": "", "edition_id": "01a21f23-ffa7-…"}
+    {"id": "$COPY", "library_id": "…", "format": "Ebook", "location": "",
+     "edition_id": "01a21f23-ffa7-…"}
 
     curl -X PATCH -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
       $MAU/api/v1/copies/$COPY -d '{"location": "Kobo"}'
@@ -200,7 +201,9 @@ do {
 } while (after);
 ```
 
-Add `state=active` (being read), `inactive` or `finished` to list only those.
+Add `state=active` (being read), `inactive` or `finished` to list only those
+(the app calls them Currently Reading, Shelved and Read), and
+`library=<id>` for one library's books.
 The fields a book includes depend on the token's scopes: no `notes` without
 `notes:read`, no `copies` without `copies:read`, and so on.
 
@@ -254,11 +257,12 @@ Each token may make 120 requests a minute.
 
 ### Books
 
-`GET /api/v1/books?state=active|inactive|finished&limit=50&after=<next>`
+`GET /api/v1/books?state=active|inactive|finished&library=<id>&limit=50&after=<next>`
 (books:read). Pages of up to 200 books, by ID; pass the answer's `next` as
 `after` for the next page (`null` at the end). These are the reader's
-whole catalog (every library they own); books an app adds go into the
-reader's default library.
+whole catalog (every library they own), or one library's books with
+`library` (404 for a library that isn't theirs). The states are what the
+app shows as Currently Reading, Shelved and Read.
 
     {"books": [Book, …], "next": "…"}
 
@@ -272,6 +276,7 @@ A **Book**:
       "cover": {"small": "https://…/covers/…-s.jpg", "medium": "…", "large": "…"} | null,
       "editions": [Edition, …],      // the work's editions, for a copy's edition_id
       "state": "active" | "inactive" | "finished",
+      "library_ids": ["…"],          // the reader's libraries holding it
       "added_at": 1763500000000,
       "tags": ["classics"],
       "rating": 4 | null,            // with ratings:read
@@ -298,8 +303,10 @@ copies:write). One of:
     {"work_id": "…"}                                         // a work in the catalog
     {"manual": {"title": "…", "authors": ["…"], "first_year": 1871}}             // private to the reader
 
-plus optionally `"tags": ["…"]` and a copy you own:
-`"copy": {"format": "Paperback", "location": "Hall", "edition_id": null}`.
+plus optionally `"library_id"` (one of the reader's libraries; their
+default if left out; 404 for another's), `"tags": ["…"]` and a copy you own
+(in that library): `"copy": {"format": "Paperback", "location": "Hall",
+"edition_id": null}`.
 
 - **By ISBN** the work comes from the shared catalog when an edition there
   has that ISBN; otherwise it's looked up the way a catalog search would
@@ -314,22 +321,59 @@ plus optionally `"tags": ["…"]` and a copy you own:
   added by (`isbn`, or the search result's `isbn`), if there is one.
 
 The book goes to the top of the inactive books. Answers 201 with the Book
-(or `{"ok": true}` without books:read); 409 if it's already in the catalog. If
-any part is refused (a tag, the copy), nothing is added.
+(or `{"ok": true}` without books:read); 409 if it's already in the catalog
+(file it into another library instead, below). If any part is refused (a
+tag, the copy), nothing is added.
 
 `PATCH /api/v1/books/{id}`: `title` and `authors` (books:write; `""` and `[]`
 go back to the catalog's), `rating` 0–5 (ratings:write; 0 clears), `notes`
 (notes:write).
 
-`DELETE /api/v1/books/{id}` (books:delete): removes the book with all its
-history.
+`DELETE /api/v1/books/{id}` (books:delete): takes the book out of every
+library of the reader's, so it leaves their catalog with all its history.
+In a library shared with others, their books stay (and a co-owner with
+their own readings, rating, notes or tags on it keeps it, in their
+default library).
 
 `PUT` / `DELETE /api/v1/books/{id}/tags/{tag}` (tags:write).
 
+### Libraries
+
+A reader's catalog is the books in their libraries: every reader has a
+default library (where new books go), may have others, and may share a
+library with other readers, its co-owners. Books are put into libraries and
+taken out of them; a book in none of the reader's libraries isn't in their
+catalog.
+
+`GET /api/v1/libraries` (books:read):
+
+    {"libraries": [{"id": "…", "name": "Personal Library", "default": true,
+                    "owners": [{"username": "rri", "display_name": "R. Reader", "me": true}],
+                    "created_at": 1763500000000}, …]}
+
+`PUT /api/v1/books/{id}/libraries/{library_id}` (books:write): the book goes
+into that library too (already there: nothing changes); its co-owners get it
+in their catalogs. Answers the Book.
+
+`DELETE /api/v1/books/{id}/libraries/{library_id}` (books:write): out of that
+library, with its copies there; answers the Book. Out of the reader's last
+library holding it, the book leaves their catalog with its readings,
+rating, notes and tags: that also needs books:delete, and answers
+`{"ok": true, "left_catalog": true}`. 404 for a library that isn't the
+reader's, or doesn't hold the book.
+
+Making, renaming, leaving and sharing libraries are done in the app.
+
 ### Copies
 
+A **Copy**: `{"id", "library_id", "format", "location", "edition_id"}`. A
+copy belongs to one of the libraries holding its book, and is shared with
+that library's co-owners.
+
 `POST /api/v1/books/{id}/copies` (copies:write):
-`{"format": "Hardcover" | "Paperback" | "Ebook" | "Audiobook", "location": "…", "edition_id": null}`.
+`{"format": "Hardcover" | "Paperback" | "Ebook" | "Audiobook", "location": "…", "edition_id": null, "library_id": null}`.
+Without `library_id`, it goes in the reader's default library if that holds
+the book, else the first that does; a library not holding the book is 400.
 `PATCH` and `DELETE /api/v1/copies/{id}`. An `edition_id` must be one of the
 book's `editions` (400 otherwise); `""` or null is an unknown edition.
 

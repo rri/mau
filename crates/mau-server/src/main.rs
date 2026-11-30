@@ -24,6 +24,7 @@ mod export;
 mod importer;
 mod libraries;
 mod library;
+mod library_invites;
 mod providers;
 mod public;
 mod publishing;
@@ -146,6 +147,7 @@ async fn serve(config: config::Config) -> Result<()> {
     announce_setup_link(&state).await?;
     backup::schedule(state.config.clone(), db.clone());
     api::token::schedule_cleanup(db.clone());
+    library_invites::schedule_cleanup(db.clone());
     axum::serve(
         listener,
         app::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),

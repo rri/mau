@@ -33,7 +33,8 @@ const PREFIXES: [string, string][] = [
 	['/invite/', 'Invitation'],
 	['/reset/', 'New password'],
 	['/setup/', 'Set up mau'],
-	['/authorize/', 'Connect an app']
+	['/authorize/', 'Connect an app'],
+	['/join/', 'Join a library']
 ];
 
 export function pageTitle(

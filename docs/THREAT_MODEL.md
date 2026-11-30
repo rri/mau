@@ -138,6 +138,8 @@ depends on it (§7).
 | `/api/import*` | Session | Bodies up to 30 MB, at most 5,000 rows, one import at a time; mau exports may name provider records |
 | `POST /api/covers`, admin cover upload | Session / admin | Bodies up to 10 MB; decoded with caps |
 | `/api/admin/*` | Admin | Reset links, deleting users, and granting admin need a recent password confirmation |
+| `/api/libraries/{id}/invites*` | Session | Owners of the library only (others: not found) |
+| `/api/joins/{token}` (view, accept, decline) | Session | The token is the only key; unknown tokens are "not found" whatever the library |
 | `GET /u/{name}`, `/s/{token}` | None | Server-rendered, escaped by maud |
 | `GET /covers/{name}` | None | Names are content hashes; strict pattern |
 | `GET /oauth/authorize` | None | Validates the app's address and return address before anything else (bad ones: an error page, never a redirect); may fetch the app's metadata (TB7); 60 a minute per address |
@@ -219,6 +221,7 @@ Risk is the rating *after* the listed controls. Status: ✅ in place,
 | I12 | Cross-origin reads of cookie-authenticated data | The cookie API sends no CORS headers; the CORS-open endpoints never read cookies; `Access-Control-Allow-Credentials` is never sent ✅ (tested) | Low |
 | I13 | Admins learning which apps a reader uses | Admin › Apps shows each app's number of people, never who; the audit log doesn't record connections or tokens ✅ (finding V3-4, fixed) | Low |
 | I14 | Tokens in a static app's browser storage | The app's responsibility; refresh rotation with reuse detection limits a stolen copy ⚠️ (docs/API.md says to keep only the newest) | Low |
+| I15 | An invite link reaching the wrong person | A link makes whoever accepts it an owner, who then sees the library's books, copies and manual entries and can change them. Links are 128 bits, work once, for 7 days, and can be revoked; each carries a note saying who it's for, and the owners see who accepted. Accepting needs an account on the instance and shows which account first. Each owner's readings, ratings, notes and tags are never shared, and a book another owner takes out stays in the catalog of anyone with their own data on it ✅. Links are stored as they are (owners must be able to copy them again), like published items' links, and deleted 30 days after they end ⚠️ | Low |
 
 ### Denial of service
 

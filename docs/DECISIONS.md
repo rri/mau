@@ -1928,3 +1928,66 @@ it without losing anything.
   ("owned") and the books (Catalog). **Leaving an empty library** just asks,
   with Cancel and Leave library: there's nothing to copy. **"Entire
   catalog"** replaces "Whole catalog" in the publishing menu.
+
+### Co-owning a library: invite links (2026-11-29)
+
+- **Invites are links only, never by username** (the user's call: readers
+  don't know each other's usernames). A library can have several out at
+  once, each with a required note ("Priya", "Mum's tablet") to tell them
+  apart, unique among those still out.
+- **A link works once, for 7 days, and stays visible** on the library's
+  page while it's out (so it can be copied and sent again), which means
+  it's stored as it is, like a published item's link, not hashed. Creating
+  one copies it at once. Any owner can revoke it; declining ends it too.
+  Ended links stay listed with what happened, for the owners' record.
+- **Opening a link works like "Sign in with mau"**: sign in first and come
+  back, see which account you're using (**Continue as** / **Use another
+  account**), then **Accept** or **Decline**. Routes are `/join/<token>`
+  and `/api/joins/...`, since `/invite/` and `/api/invites` already belong
+  to sign-up invites.
+- **Owners are equal** (the user didn't say otherwise): any owner renames,
+  invites and revokes. An owner leaving revokes the links they made that are
+  still out: an invite is from an owner.
+- **Joining needs no special download.** Accepting gives the new owner an
+  item for each of the library's books (one they had keeps their data and
+  gains the library) and resends the library's copies; their next ordinary
+  sync brings books, copies, works and the library's manual entries, now
+  visible to them.
+- **A removal never takes a co-owner's history.** One owner taking a book
+  out of a shared library used to drop it from every owner's catalog where
+  it was in no other library, readings and all. Now an owner with their own
+  data on it (readings, rating, notes, tags, or reading it) keeps it, in
+  their default library (or another of theirs); only the one who removed it
+  and owners with nothing on it lose it.
+- **Joining brings no books along.** A new co-owner files their own books
+  into the shared library with **File in…** as usual.
+- **Ended invites go after 30 days** (the user: they shouldn't stay
+  forever). Accepted, declined, revoked or expired, an invite stays listed
+  for a month after it ended, as a record for the owners, then it's deleted
+  with its link (an hourly job, like expired access tokens, and again
+  before the list loads, so none overstays).
+
+### Settled for co-owning; the API catches up (2026-11-29)
+
+- **Up to 100 invite links out per library** (was 20). No per-minute limit
+  on making them, no "added by" on books or copies, and no announcement to
+  owners when someone joins (all the user's calls).
+- **Suspended readers stay owners**: suspension can be undone. A deleted
+  account leaves its libraries (one nobody owns then goes).
+- **Any owner may publish a shared library**; the page shows that owner's
+  own statuses (and ratings and notes, if they choose).
+- **Exporting is the whole catalog only**; it names each book's libraries.
+- **The API (v1) knows libraries**: books carry `library_ids`, copies
+  `library_id`; `GET /libraries`; `PUT`/`DELETE
+  /books/{id}/libraries/{library_id}` file a book in or take it out (out of
+  its last library needs books:delete, since it leaves the catalog); adding
+  a book or a copy takes a `library_id`; the list filters by `library`.
+  Making, renaming, leaving and sharing libraries stay in the app. The
+  states keep their API names (active, inactive, finished), documented as
+  the app's Currently Reading, Shelved and Read, so existing apps keep
+  working.
+- **The grid's checkboxes are drawn by the app**: the browser's own box,
+  with a ring added, had two corner shapes and looked rough. Now one
+  rounded box with a white edge on a dark translucent backing reads on any
+  cover; chosen, it's the accent with the theme's on-accent tick. High
+  contrast mode gets the system's checkbox.

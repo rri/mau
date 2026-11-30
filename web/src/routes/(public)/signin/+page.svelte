@@ -19,6 +19,7 @@
 	const signup = $derived(next === '/' ? '/signup' : `/signup?next=${encodeURIComponent(next)}`);
 	/** Sent here by an app that wants to connect. */
 	const forApp = $derived(next.startsWith('/authorize/'));
+	const forJoin = $derived(next.startsWith('/join/'));
 
 	$effect(() => {
 		if (auth.me) goto(next, { replaceState: true });
@@ -76,6 +77,8 @@
 
 {#if forApp}
 	<p class="notice">Sign in to continue to the app that sent you here.</p>
+{:else if forJoin}
+	<p class="notice">Sign in to answer your invite to a library.</p>
 {/if}
 
 {#if ticket}

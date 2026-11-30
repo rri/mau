@@ -734,14 +734,18 @@ pub async fn items_for_owners(
     Ok(())
 }
 
-/// Takes `work` out of `library`, with its copies. Each owner whose item is
-/// then in none of their libraries loses it (as `remove_item`); the others'
-/// items are sent again.
+/// Takes `work` out of `library`, with its copies, for the reader `by`.
+/// Each owner whose item is then in none of their libraries loses it (as
+/// `remove_item`), except a co-owner with their own data on it (readings,
+/// a rating, notes, tags, or reading it now): their book goes into another
+/// of their libraries (their default, if it can), so nobody loses their
+/// history to someone else's change. The others' items are sent again.
 pub async fn unhold(
     conn: &mut SqliteConnection,
     library_id: &str,
     work_id: &str,
     seq: i64,
+    by: &str,
 ) -> sqlx::Result<bool> {
     let holding: Option<String> = sqlx::query_scalar(
         "UPDATE holdings SET deleted = 1, seq = ? WHERE library_id = ? AND work_id = ? AND deleted = 0 RETURNING id",
@@ -759,29 +763,61 @@ pub async fn unhold(
         .bind(&holding)
         .execute(&mut *conn)
         .await?;
-    let items: Vec<(String, bool)> = sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT b.id, EXISTS (SELECT 1 FROM holdings h WHERE h.work_id = b.work_id AND h.deleted = 0
-                              AND h.library_id IN {})
+    let items: Vec<(String, String, bool, bool)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT b.id, b.user_id,
+                EXISTS (SELECT 1 FROM holdings h WHERE h.work_id = b.work_id AND h.deleted = 0
+                        AND h.library_id IN {}),
+                {}
          FROM books b JOIN library_owners o ON o.user_id = b.user_id AND o.library_id = ?1
          WHERE b.work_id = ?2 AND b.deleted = 0",
-        owned("b.user_id")
+        owned("b.user_id"),
+        has_data_sql("b")
     )))
     .bind(library_id)
     .bind(work_id)
     .fetch_all(&mut *conn)
     .await?;
-    for (book, held_elsewhere) in items {
+    for (book, owner, held_elsewhere, has_data) in items {
         if held_elsewhere {
             sqlx::query("UPDATE books SET seq = ? WHERE id = ?")
                 .bind(seq)
                 .bind(&book)
                 .execute(&mut *conn)
                 .await?;
-        } else {
-            remove_item(conn, &book, seq).await?;
+            continue;
         }
+        if owner != by && has_data {
+            // Their default library, or (it's this one) another of theirs.
+            let keep: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+                "SELECT l.id FROM libraries l JOIN users u ON u.id = ?1
+                 WHERE l.id IN {} AND l.id != ?2
+                 ORDER BY l.id = u.default_library_id DESC, l.created_at LIMIT 1",
+                owned("?1")
+            )))
+            .bind(&owner)
+            .bind(library_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if let Some(keep) = keep {
+                let now = crate::util::now_ms();
+                hold(conn, &keep, work_id, now, seq).await?;
+                items_for_owners(conn, &keep, work_id, now, seq).await?;
+                continue;
+            }
+        }
+        remove_item(conn, &book, seq).await?;
     }
     Ok(true)
+}
+
+/// SQL: whether the reader has their own data on item `b` (an alias):
+/// reading it now, a rating, notes, tags, or any reading.
+pub fn has_data_sql(b: &str) -> String {
+    format!(
+        "({b}.active = 1 OR {b}.rating > 0 OR {b}.notes != ''
+          OR EXISTS (SELECT 1 FROM readings xr WHERE xr.book_id = {b}.id AND xr.deleted = 0)
+          OR EXISTS (SELECT 1 FROM book_tags xt WHERE xt.book_id = {b}.id AND xt.present = 1))"
+    )
 }
 
 /// Takes an item out of its reader's catalog with all of its history.
@@ -1247,7 +1283,7 @@ pub async fn apply(
             .fetch_all(&mut *conn)
             .await?;
             for l in libraries {
-                unhold(conn, &l, &work, seq).await?;
+                unhold(conn, &l, &work, seq, user_id).await?;
             }
             // Held nowhere (or a second item for the same work): just go.
             if item_work(conn, user_id, id).await?.is_some() {
@@ -1285,7 +1321,7 @@ pub async fn apply(
             {
                 return Ok(Applied::Dropped);
             }
-            Ok(if unhold(conn, library_id, &work, seq).await? {
+            Ok(if unhold(conn, library_id, &work, seq, user_id).await? {
                 Applied::Yes
             } else {
                 Applied::Dropped

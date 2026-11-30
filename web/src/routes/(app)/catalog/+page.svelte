@@ -493,13 +493,55 @@
 		aspect-ratio: 2 / 3;
 		pointer-events: none;
 	}
+	/* Drawn here, not the browser's: one shape on any cover, light or dark.
+	   Empty, a white-edged box on a dark translucent backing; chosen, the
+	   accent with a white tick. */
 	.pick-over .pick {
 		position: absolute;
 		left: 6px;
 		bottom: 6px;
 		pointer-events: auto;
-		box-shadow: 0 0 0 2px var(--surface);
-		border-radius: 4px;
+		appearance: none;
+		width: 22px;
+		height: 22px;
+		margin: 0;
+		border: 2px solid rgb(255 255 255 / 0.92);
+		border-radius: 6px;
+		background: rgb(0 0 0 / 0.32) center / 14px 14px no-repeat;
+		box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+		cursor: pointer;
+		transition:
+			background-color 0.12s,
+			border-color 0.12s;
+	}
+	.pick-over .pick:checked {
+		border-color: var(--accent);
+		background-color: var(--accent);
+		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2.5 7.4l2.9 2.9 6.1-6.3' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+	}
+	/* Dark themes' accent is light: the tick in the theme's on-accent. */
+	:global(:root[data-theme='dark']) .pick-over .pick:checked {
+		background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2.5 7.4l2.9 2.9 6.1-6.3' fill='none' stroke='%2306281b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+	}
+	@media (prefers-color-scheme: dark) {
+		:global(:root:not([data-theme='light'])) .pick-over .pick:checked {
+			background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2.5 7.4l2.9 2.9 6.1-6.3' fill='none' stroke='%2306281b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+		}
+	}
+	@media (hover: hover) {
+		.pick-over .pick:not(:checked):hover {
+			background-color: rgb(0 0 0 / 0.5);
+		}
+	}
+	.pick-over .pick:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
+	/* High contrast: the system's own checkbox. */
+	@media (forced-colors: active) {
+		.pick-over .pick {
+			appearance: auto;
+		}
 	}
 	.icon {
 		width: 38px;

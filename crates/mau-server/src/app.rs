@@ -166,6 +166,24 @@ pub fn router(state: AppState) -> Router {
         .route("/libraries", post(crate::libraries::create))
         .route("/libraries/{id}", patch(crate::libraries::update))
         .route("/libraries/{id}/leave", post(crate::libraries::leave))
+        // Invites to co-own a library
+        .route(
+            "/libraries/{id}/invites",
+            get(crate::library_invites::list).post(crate::library_invites::create),
+        )
+        .route(
+            "/libraries/{id}/invites/{invite}/revoke",
+            post(crate::library_invites::revoke),
+        )
+        .route("/joins/{token}", get(crate::library_invites::info))
+        .route(
+            "/joins/{token}/accept",
+            post(crate::library_invites::accept),
+        )
+        .route(
+            "/joins/{token}/decline",
+            post(crate::library_invites::decline),
+        )
         // Publishing, import, export
         .route(
             "/publications",

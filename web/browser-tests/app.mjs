@@ -2,6 +2,7 @@
 // page, breadcrumbs, adding, publishing, every page loading without console
 // errors, and axe accessibility checks in light and dark at two widths.
 
+import { createHash } from 'node:crypto';
 import { NETWORK, openBrowser, sleep, startServer, steps } from './harness.mjs';
 
 export async function run() {
@@ -191,6 +192,56 @@ export async function run() {
 			await go(`/catalog/${book.id}`, 'Station Eleven');
 			await gone('Office');
 		});
+
+		await step(
+			'Co-owning: an invite link; another reader signs in, accepts, and has the books',
+			async () => {
+				// rri: a Household with Station Eleven in it, and a link for Juno.
+				const house = await page.evaluate(async () => {
+					const r = await fetch('/api/libraries', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json', 'x-requested-with': 'mau' },
+						body: JSON.stringify({ name: 'Household' })
+					});
+					return (await r.json()).id;
+				});
+				const [book] = server.sql(
+					"SELECT b.id FROM books b JOIN works w ON w.id = b.work_id WHERE w.title = 'Station Eleven'"
+				);
+				await go(`/catalog/${book.id}`, 'Station Eleven');
+				await click('.lp .trigger');
+				await click('.lp .opt', 'Household');
+				await until('Added Station Eleven to Household');
+				await go(`/catalog/libraries/${house}`, 'Create invite link');
+				await type('.inv-form input', 'Juno');
+				await click('button', 'Create invite link');
+				await until('Expires in 6 days');
+				const [inv] = server.sql('SELECT token FROM library_invites WHERE note = ?', 'Juno');
+				// Juno, signed out, opens it: sign in first, then back.
+				await page.deleteCookie({ name: 'mau_session', domain: 'localhost' });
+				await go(`/join/${inv.token}`, 'Sign in to answer your invite to a library.');
+				const juno = 'browser-test-juno';
+				server.sql(
+					"INSERT INTO users (id, username, display_name, bio, time_zone, is_admin, created_at) VALUES ('u2', 'juno', 'Juno', '', 'Europe/Berlin', 0, 0)"
+				);
+				server.sql(
+					"INSERT INTO sessions (id, token_hash, user_id, device, created_at, last_seen_at, expires_at, reauth_at) VALUES ('s2', ?, 'u2', 'Firefox', 0, 0, 9999999999999, 9999999999999)",
+					createHash('sha256').update(juno).digest('base64url')
+				);
+				await page.setCookie({ name: 'mau_session', value: juno, domain: 'localhost', path: '/' });
+				await go(`/join/${inv.token}`, 'R. Reader invites you to co-own Household.');
+				await click('button', 'Continue as Juno');
+				await until('Co-own Household?');
+				await click('button', 'Accept');
+				await until('You now co-own Household');
+				await go('/catalog', 'Station Eleven');
+				await until('Household');
+				// Back to rri: Juno is an owner now; the link is used.
+				await page.setCookie({ name: 'mau_session', value: token, domain: 'localhost', path: '/' });
+				await go(`/catalog/libraries/${house}`, 'Accepted by Juno');
+				await until('Juno @juno');
+			}
+		);
 
 		await step('Add: enter a book by hand (private), then find it in the catalog', async () => {
 			await go('/add');

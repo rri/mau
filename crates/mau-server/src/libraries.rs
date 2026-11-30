@@ -16,7 +16,7 @@ use crate::library::{self, hold, items_for_owners, owned};
 use crate::util::{new_id, now_ms};
 
 /// Libraries one reader may own.
-const MAX_LIBRARIES: i64 = 20;
+pub(crate) const MAX_LIBRARIES: i64 = 20;
 const MAX_NAME: usize = 60;
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -361,6 +361,16 @@ pub async fn leave(
         .bind(&id)
         .execute(&mut *tx)
         .await?;
+    // Their invites still out go with them: an invite is from an owner.
+    sqlx::query(
+        "UPDATE library_invites SET state = 'revoked', answered_at = ?3
+         WHERE library_id = ?1 AND created_by = ?2 AND state = 'pending'",
+    )
+    .bind(&id)
+    .bind(user_id)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM library_owners WHERE library_id = ? AND user_id = ?")
         .bind(&id)
         .bind(user_id)

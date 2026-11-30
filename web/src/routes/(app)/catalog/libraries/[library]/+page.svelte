@@ -4,12 +4,15 @@
 	// goes by itself.
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { patch, post } from '#lib/api/client.ts';
+	import { get, patch, post } from '#lib/api/client.ts';
+	import type { LibraryInvite } from '#lib/api/generated/LibraryInvite.ts';
 	import type { LeaveBooks } from '#lib/api/generated/LeaveBooks.ts';
 	import type { LeaveResult } from '#lib/api/generated/LeaveResult.ts';
 	import { library } from '#lib/library.svelte.ts';
 	import { librariesOf } from '#lib/libraries.ts';
 	import { plural } from '#lib/derive.ts';
+	import { dateOfMs, fmtDate } from '#lib/dates.ts';
+	import { auth } from '#lib/auth.svelte.ts';
 	import { modal } from '#lib/modal.ts';
 	import { toasts } from '#lib/toast.svelte.ts';
 	import Breadcrumbs from '#lib/components/Breadcrumbs.svelte';
@@ -57,6 +60,80 @@
 	function rename(e: SubmitEvent) {
 		e.preventDefault();
 		save({ name }, 'Renamed');
+	}
+
+	// ---- Invites ------------------------------------------------------------
+	let invites = $state<LibraryInvite[]>([]);
+	let note = $state('');
+	let inviteError = $state('');
+
+	async function loadInvites() {
+		try {
+			invites = await get<LibraryInvite[]>(`/libraries/${id}/invites`);
+		} catch {
+			// Offline: shown again once back.
+		}
+	}
+	$effect(() => {
+		if (id && lib && library.online) loadInvites();
+	});
+
+	const linkOf = (i: LibraryInvite) => `${location.origin}/join/${i.token}`;
+	const day = 24 * 60 * 60 * 1000;
+	const when = (ms: number) => fmtDate(dateOfMs(ms, auth.me?.time_zone ?? 'UTC'));
+	function expiresIn(ms: number) {
+		const left = ms - Date.now();
+		if (left >= day) return `Expires in ${plural(Math.floor(left / day), 'day', 'days')}`;
+		const hours = Math.max(1, Math.floor(left / (60 * 60 * 1000)));
+		return `Expires in ${plural(hours, 'hour', 'hours')}`;
+	}
+	function ended(i: LibraryInvite) {
+		const by = i.answered_by ?? 'someone';
+		const at = i.answered_at ? ` · ${when(i.answered_at)}` : '';
+		switch (i.state) {
+			case 'accepted':
+				return `Accepted by ${by}${at}`;
+			case 'declined':
+				return `Declined by ${by}${at}`;
+			case 'revoked':
+				return `Revoked${at}`;
+			default:
+				return `Expired · ${when(i.expires_at)}`;
+		}
+	}
+
+	async function invite(e: SubmitEvent) {
+		e.preventDefault();
+		inviteError = '';
+		busy = true;
+		try {
+			const made = await post<LibraryInvite>(`/libraries/${id}/invites`, { note });
+			note = '';
+			await loadInvites();
+			await copyLink(made);
+		} catch (err) {
+			inviteError = (err as Error).message;
+		} finally {
+			busy = false;
+		}
+	}
+	async function copyLink(i: LibraryInvite) {
+		try {
+			await navigator.clipboard.writeText(linkOf(i));
+			toasts.show(`Copied the invite link for ${i.note}`);
+		} catch {
+			toasts.show(linkOf(i));
+		}
+	}
+	async function revoke(i: LibraryInvite) {
+		inviteError = '';
+		try {
+			await post(`/libraries/${id}/invites/${i.id}/revoke`);
+			toasts.show(`Revoked the invite for ${i.note}`);
+			await loadInvites();
+		} catch (err) {
+			inviteError = (err as Error).message;
+		}
 	}
 
 	// ---- Leaving ------------------------------------------------------------
@@ -179,6 +256,51 @@
 	</div>
 
 	<div class="sec">
+		<h2>Invites</h2>
+		<p class="help">Each link lets one person join as an owner, within 7 days.</p>
+		<form class="inv-form" onsubmit={invite}>
+			<label class="field"
+				>Who is it for?<input
+					bind:value={note}
+					maxlength="80"
+					placeholder="A name or a note"
+					disabled={!library.online}
+				/></label
+			>
+			<button class="btn" type="submit" disabled={busy || !library.online || !note.trim()}
+				>Create invite link</button
+			>
+		</form>
+		{#if inviteError}<p class="error" role="alert">{inviteError}</p>{/if}
+		{#if invites.length}
+			<div class="cards">
+				{#each invites as i (i.id)}
+					<div class="card" class:done={i.state !== 'pending'}>
+						<div class="top">
+							<span class="name">{i.note}</span>
+							{#if i.state === 'pending'}<span class="pill acc">Pending</span>{/if}
+						</div>
+						{#if i.state === 'pending'}
+							<div class="meta">
+								{expiresIn(i.expires_at)}{i.created_by ? ` · by ${i.created_by}` : ''}
+							</div>
+							<div class="meta mono link-text">{linkOf(i)}</div>
+							<div class="acts">
+								<button class="btn sm" type="button" onclick={() => copyLink(i)}>Copy link</button>
+								<button class="btn sm danger-ghost" type="button" onclick={() => revoke(i)}
+									>Revoke</button
+								>
+							</div>
+						{:else}
+							<div class="meta">{ended(i)}</div>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{/if}
+	</div>
+
+	<div class="sec">
 		<h2>Leave library</h2>
 		{#if lib.default}
 			<p class="help">
@@ -275,6 +397,24 @@
 	}
 	.muted {
 		color: var(--muted);
+	}
+	.inv-form {
+		display: flex;
+		align-items: flex-end;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+	.inv-form .field {
+		flex: 1 1 220px;
+	}
+	.cards {
+		margin-top: 12px;
+	}
+	.card.done .name {
+		color: var(--muted);
+	}
+	.link-text {
+		overflow-wrap: anywhere;
 	}
 	.dialog .radio-list {
 		margin: 4px 0;

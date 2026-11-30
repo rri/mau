@@ -36,6 +36,11 @@ pub fn routes() -> Router<AppState> {
             get(get_book).patch(edit_book).delete(remove_book),
         )
         .route("/books/{id}/tags/{tag}", put(add_tag).delete(remove_tag))
+        .route(
+            "/books/{id}/libraries/{library_id}",
+            put(file_in).delete(take_out),
+        )
+        .route("/libraries", get(libraries))
         .route("/books/{id}/copies", post(add_copy))
         .route("/copies/{id}", patch(edit_copy).delete(remove_copy))
         .route("/books/{id}/readings", get(readings))
@@ -163,6 +168,8 @@ struct Cover {
 #[derive(Serialize)]
 struct Copy {
     id: String,
+    /// The library it belongs to (one of the reader's).
+    library_id: String,
     format: String,
     location: String,
     edition_id: Option<String>,
@@ -227,8 +234,11 @@ struct Book {
     cover: Option<Cover>,
     /// The work's editions, for choosing a copy's edition.
     editions: Vec<Edition>,
-    /// active, inactive, or finished
+    /// active, inactive, or finished (shown in the app as Currently Reading,
+    /// Shelved, Read)
     state: &'static str,
+    /// The reader's libraries holding it (at least one).
+    library_ids: Vec<String>,
     added_at: i64,
     tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -337,11 +347,25 @@ async fn load_books(
     for (b, t) in tag_rows {
         tags.entry(b).or_default().push(t);
     }
+    let held: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT b.id, h.library_id FROM books b
+         JOIN holdings h ON h.work_id = b.work_id AND h.deleted = 0 AND h.library_id IN {}
+         WHERE b.user_id = ?1 AND b.id IN (SELECT value FROM json_each(?2)) ORDER BY h.library_id",
+        library::owned("?1")
+    )))
+    .bind(user_id)
+    .bind(&ids_json)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut libraries: HashMap<String, Vec<String>> = HashMap::new();
+    for (b, l) in held {
+        libraries.entry(b).or_default().push(l);
+    }
     let mut copies: HashMap<String, Vec<Copy>> = HashMap::new();
     if auth.allows("copies:read") {
         // The copies in the reader's libraries holding each book.
-        let rows: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT c.id, b.id, c.format, c.location, c.edition_id
+        let rows: Vec<(String, String, String, String, String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT c.id, b.id, h.library_id, c.format, c.location, c.edition_id
              FROM copies c JOIN holdings h ON h.id = c.holding_id
              JOIN books b ON b.user_id = ?1 AND b.work_id = h.work_id AND b.deleted = 0
              WHERE c.deleted = 0 AND h.library_id IN {} AND b.id IN (SELECT value FROM json_each(?2))
@@ -352,9 +376,10 @@ async fn load_books(
         .bind(&ids_json)
         .fetch_all(&mut *conn)
         .await?;
-        for (id, book_id, format, location, edition_id) in rows {
+        for (id, book_id, library_id, format, location, edition_id) in rows {
             copies.entry(book_id).or_default().push(Copy {
                 id,
+                library_id,
                 format,
                 location,
                 edition_id,
@@ -413,6 +438,7 @@ async fn load_books(
                 })
                 .collect(),
             state: state_name,
+            library_ids: libraries.remove(&id).unwrap_or_default(),
             added_at,
             tags: tags.remove(&id).unwrap_or_default(),
             rating: auth
@@ -482,6 +508,8 @@ async fn profile(auth: TokenAuth) -> ApiResult<Json<Profile>> {
 struct ListQuery {
     /// active, inactive, or finished
     state: Option<String>,
+    /// Only the books in this library (one of the reader's).
+    library: Option<String>,
     /// The `next` of the previous page.
     after: Option<String>,
     /// 1–200, default 50.
@@ -520,15 +548,24 @@ async fn list_books(
         cond.push_str(FINISHED);
     }
     let mut conn = state.db.acquire().await?;
+    let in_library = match q.library.as_deref().filter(|l| !l.is_empty()) {
+        Some(l) => Some(own_library(&mut conn, &auth.user.id, l).await?),
+        None => None,
+    };
+    if in_library.is_some() {
+        cond.push_str(
+            " AND EXISTS (SELECT 1 FROM holdings h WHERE h.work_id = b.work_id AND h.deleted = 0 AND h.library_id = ?)",
+        );
+    }
     // The SQL is put together from the constant pieces above only.
-    let mut ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT b.id FROM books b WHERE {cond} ORDER BY b.id LIMIT ?"
-    )))
-    .bind(&auth.user.id)
-    .bind(q.after.as_deref().unwrap_or(""))
-    .bind(limit + 1)
-    .fetch_all(&mut *conn)
-    .await?;
+    let query = format!("SELECT b.id FROM books b WHERE {cond} ORDER BY b.id LIMIT ?");
+    let mut ids_query = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .bind(&auth.user.id)
+        .bind(q.after.as_deref().unwrap_or(""));
+    if let Some(l) = &in_library {
+        ids_query = ids_query.bind(l);
+    }
+    let mut ids: Vec<String> = ids_query.bind(limit + 1).fetch_all(&mut *conn).await?;
     let next = if ids.len() as i64 > limit {
         ids.truncate(limit as usize);
         ids.last().cloned()
@@ -575,6 +612,8 @@ struct AddBook {
     /// An ISBN-10 or ISBN-13: found in the shared catalog, or else looked up
     /// the way a catalog search would (your Google Books key if you have one).
     isbn: Option<String>,
+    /// One of the reader's libraries; their default if left out.
+    library_id: Option<String>,
     /// Needs tags:write.
     tags: Option<Vec<String>>,
     /// A copy you own, added with the book. Needs copies:write. Without an
@@ -748,6 +787,10 @@ async fn add_book(
         None => None,
     };
     let mut b = Batch::begin(&state).await?;
+    let library_id = match req.library_id.as_deref() {
+        Some(l) => Some(own_library(b.conn(), &user_id, l).await?),
+        None => None,
+    };
     let work_id = match (&req.work_id, catalog_work.or(isbn_work), &req.manual) {
         (Some(w), _, _) => w.clone(),
         (_, Some(w), _) => w,
@@ -766,7 +809,7 @@ async fn add_book(
                 &user_id,
                 OpKind::WorkCreate {
                     work: NewWork {
-                        library_id: None,
+                        library_id: library_id.clone(),
                         id: id.clone(),
                         title: m.title.clone(),
                         first_year: m.first_year,
@@ -790,7 +833,9 @@ async fn add_book(
     if let Some(existing) = existing {
         return Err(ApiError::conflict(
             "exists",
-            format!("That book is already in your catalog ({existing})."),
+            format!(
+                "That book is already in your catalog ({existing}). To put it in another library, PUT /api/v1/books/{existing}/libraries/<library_id>."
+            ),
         ));
     }
     let id = new_id();
@@ -801,7 +846,7 @@ async fn add_book(
             &user_id,
             OpKind::BookCreate {
                 id: id.clone(),
-                library_id: None,
+                library_id: library_id.clone(),
                 work_id: work_id.clone(),
                 rank,
                 added_at: now_ms(),
@@ -824,7 +869,7 @@ async fn add_book(
             &state,
             &user_id,
             OpKind::CopyCreate {
-                library_id: None,
+                library_id: library_id.clone(),
                 id: new_id(),
                 book_id: id.clone(),
                 format: copy.format,
@@ -966,6 +1011,114 @@ async fn remove_tag(
 }
 
 // ---------------------------------------------------------------------------
+// Libraries
+
+/// One of the reader's libraries, by ID (else 404).
+async fn own_library(conn: &mut SqliteConnection, user_id: &str, id: &str) -> ApiResult<String> {
+    library::library_for(conn, user_id, Some(id))
+        .await?
+        .ok_or_else(|| ApiError::not_found("No such library of yours."))
+}
+
+/// Whether the library holds the reader's book.
+async fn holds(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    book_id: &str,
+    library_id: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM books b JOIN holdings h ON h.work_id = b.work_id AND h.deleted = 0
+         WHERE b.id = ? AND b.user_id = ? AND b.deleted = 0 AND h.library_id = ?)",
+    )
+    .bind(book_id)
+    .bind(user_id)
+    .bind(library_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// `GET /api/v1/libraries`: the reader's libraries, oldest first, with
+/// which is the default and who owns each.
+async fn libraries(State(state): State<AppState>, auth: TokenAuth) -> ApiResult<Response> {
+    auth.require("books:read")?;
+    let mut conn = state.db.acquire().await?;
+    let list = crate::libraries::list_for(&mut conn, &auth.user.id).await?;
+    Ok(Json(json!({ "libraries": list })).into_response())
+}
+
+/// `PUT /api/v1/books/<id>/libraries/<library_id>`: the book goes into the
+/// library too (already there: nothing changes). Its other owners get it in
+/// their catalogs.
+async fn file_in(
+    State(state): State<AppState>,
+    auth: TokenAuth,
+    Path((id, library_id)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    auth.require("books:write")?;
+    let mut b = Batch::begin(&state).await?;
+    live_book(b.conn(), &auth.user.id, &id).await?;
+    let library_id = own_library(b.conn(), &auth.user.id, &library_id).await?;
+    b.apply(
+        &state,
+        &auth.user.id,
+        OpKind::LibraryAdd {
+            book_id: id.clone(),
+            library_id,
+        },
+    )
+    .await?;
+    b.commit().await?;
+    answer_book(&state, &auth, &id, StatusCode::OK).await
+}
+
+/// `DELETE /api/v1/books/<id>/libraries/<library_id>`: out of the library,
+/// with its copies there. Out of its last library, the book leaves the
+/// catalog with its readings, rating, notes and tags: that needs
+/// books:delete.
+async fn take_out(
+    State(state): State<AppState>,
+    auth: TokenAuth,
+    Path((id, library_id)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    auth.require("books:write")?;
+    let user_id = auth.user.id.clone();
+    let mut b = Batch::begin(&state).await?;
+    live_book(b.conn(), &user_id, &id).await?;
+    let library_id = own_library(b.conn(), &user_id, &library_id).await?;
+    if !holds(b.conn(), &user_id, &id, &library_id).await? {
+        return Err(ApiError::not_found("That library doesn't hold the book."));
+    }
+    let others: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM books b JOIN holdings h ON h.work_id = b.work_id AND h.deleted = 0
+         WHERE b.id = ?1 AND h.library_id != ?2 AND h.library_id IN {}",
+        library::owned("?3")
+    )))
+    .bind(&id)
+    .bind(&library_id)
+    .bind(&user_id)
+    .fetch_one(b.conn())
+    .await?;
+    if others == 0 {
+        auth.require("books:delete")?;
+    }
+    b.apply(
+        &state,
+        &user_id,
+        OpKind::LibraryRemove {
+            book_id: id.clone(),
+            library_id,
+        },
+    )
+    .await?;
+    b.commit().await?;
+    if others == 0 {
+        return Ok(Json(json!({ "ok": true, "left_catalog": true })).into_response());
+    }
+    answer_book(&state, &auth, &id, StatusCode::OK).await
+}
+
+// ---------------------------------------------------------------------------
 // Copies
 
 #[derive(Deserialize)]
@@ -976,11 +1129,14 @@ struct NewCopy {
     #[serde(default)]
     location: String,
     edition_id: Option<String>,
+    /// One of the reader's libraries holding the book; their default (if it
+    /// holds it) or the first that does, if left out.
+    library_id: Option<String>,
 }
 
 async fn copy_answer(state: &AppState, user_id: &str, id: &str) -> ApiResult<Json<Copy>> {
-    let row: (String, String, String, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT c.id, c.format, c.location, c.edition_id FROM copies c JOIN holdings h ON h.id = c.holding_id
+    let row: (String, String, String, String, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT c.id, h.library_id, c.format, c.location, c.edition_id FROM copies c JOIN holdings h ON h.id = c.holding_id
          WHERE c.id = ?1 AND c.deleted = 0 AND h.library_id IN {}",
         library::owned("?2")
     )))
@@ -991,9 +1147,10 @@ async fn copy_answer(state: &AppState, user_id: &str, id: &str) -> ApiResult<Jso
     .ok_or_else(|| ApiError::not_found("No such copy."))?;
     Ok(Json(Copy {
         id: row.0,
-        format: row.1,
-        location: row.2,
-        edition_id: row.3,
+        library_id: row.1,
+        format: row.2,
+        location: row.3,
+        edition_id: row.4,
     }))
 }
 
@@ -1007,12 +1164,21 @@ async fn add_copy(
     let mut b = Batch::begin(&state).await?;
     live_book(b.conn(), &auth.user.id, &book_id).await?;
     check_edition(b.conn(), &auth.user.id, &book_id, req.edition_id.as_deref()).await?;
+    if let Some(l) = req.library_id.as_deref() {
+        let l = own_library(b.conn(), &auth.user.id, l).await?;
+        if !holds(b.conn(), &auth.user.id, &book_id, &l).await? {
+            return Err(bad(
+                "library_id",
+                "That library doesn't hold the book. Put the book in it first.",
+            ));
+        }
+    }
     let id = new_id();
     b.apply(
         &state,
         &auth.user.id,
         OpKind::CopyCreate {
-            library_id: None,
+            library_id: req.library_id.clone(),
             id: id.clone(),
             book_id,
             format: req.format,

@@ -1476,10 +1476,16 @@ async fn every_endpoint_refuses_a_token_without_its_scope() {
     )
     .await;
     let share = r.body["id"].as_str().unwrap().to_string();
+    let lib: String =
+        sqlx::query_scalar("SELECT default_library_id FROM users WHERE username = 'rri'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
     let b = |p: &str| {
         p.replace("{b}", &book)
             .replace("{c}", &copy)
             .replace("{s}", &share)
+            .replace("{l}", &lib)
     };
     // Every route in v1::routes, with the scope it needs.
     let table: Vec<(&str, String, Option<Value>, &str)> = vec![
@@ -1513,6 +1519,19 @@ async fn every_endpoint_refuses_a_token_without_its_scope() {
         ("DELETE", b("/api/v1/books/{b}"), None, "books:delete"),
         ("PUT", b("/api/v1/books/{b}/tags/x"), None, "tags:write"),
         ("DELETE", b("/api/v1/books/{b}/tags/x"), None, "tags:write"),
+        ("GET", b("/api/v1/libraries"), None, "books:read"),
+        (
+            "PUT",
+            b("/api/v1/books/{b}/libraries/{l}"),
+            None,
+            "books:write",
+        ),
+        (
+            "DELETE",
+            b("/api/v1/books/{b}/libraries/{l}"),
+            None,
+            "books:write",
+        ),
         (
             "POST",
             b("/api/v1/books/{b}/copies"),
@@ -2635,4 +2654,197 @@ async fn editions_for_copies_in_detail() {
     )
     .await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
+}
+
+/// API-LIB: books and copies name their libraries; the libraries list; a
+/// book added to a library chosen, filed in another and taken out again;
+/// out of its last library only with books:delete; the list by library;
+/// only the reader's own libraries.
+#[tokio::test]
+async fn libraries_through_the_api() {
+    let app = TestApp::new().await;
+    let (cookie, t, book, copy) = library_with_one_book(&app).await;
+    let personal: String =
+        sqlx::query_scalar("SELECT default_library_id FROM users WHERE username = 'rri'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    let (_, office) = app
+        .post("/api/libraries", json!({"name": "Office"}), Some(&cookie))
+        .await;
+    let office = office["id"].as_str().unwrap().to_string();
+
+    let r = api(&app, "GET", "/api/v1/libraries", &t, None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let names: Vec<(&str, bool)> = r.body["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| (l["name"].as_str().unwrap(), l["default"] == true))
+        .collect();
+    assert_eq!(names, [("Personal Library", true), ("Office", false)]);
+    assert_eq!(r.body["libraries"][0]["owners"][0]["username"], "rri");
+
+    let r = api(&app, "GET", &format!("/api/v1/books/{book}"), &t, None).await;
+    assert_eq!(r.body["library_ids"], json!([personal]));
+    assert_eq!(r.body["copies"][0]["id"], copy.as_str());
+    assert_eq!(r.body["copies"][0]["library_id"], personal.as_str());
+
+    // Added straight into Office, with a copy there.
+    let r = api(
+        &app,
+        "POST",
+        "/api/v1/books",
+        &t,
+        Some(json!({"manual": {"title": "Zine", "authors": ["Me"]}, "library_id": office, "copy": {"format": "Paperback"}})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let zine = r.body["id"].as_str().unwrap().to_string();
+    assert_eq!(r.body["library_ids"], json!([office]));
+    assert_eq!(r.body["copies"][0]["library_id"], office.as_str());
+    // Someone else's library, or none such: not found.
+    let (_, other) = app.user("juno", false).await;
+    let theirs: String =
+        sqlx::query_scalar("SELECT default_library_id FROM users WHERE username = 'juno'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    let r = api(
+        &app,
+        "POST",
+        "/api/v1/books",
+        &t,
+        Some(json!({"manual": {"title": "X", "authors": ["Y"]}, "library_id": theirs})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text);
+    let _ = other;
+
+    // Dune filed in Office too; a copy can go there now, not before.
+    let r = api(
+        &app,
+        "POST",
+        &format!("/api/v1/books/{book}/copies"),
+        &t,
+        Some(json!({"format": "Ebook", "library_id": office})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    let r = api(
+        &app,
+        "PUT",
+        &format!("/api/v1/books/{book}/libraries/{office}"),
+        &t,
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let mut both = vec![personal.clone(), office.clone()];
+    both.sort();
+    assert_eq!(r.body["library_ids"], json!(both));
+    let r = api(
+        &app,
+        "POST",
+        &format!("/api/v1/books/{book}/copies"),
+        &t,
+        Some(json!({"format": "Ebook", "library_id": office})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    assert_eq!(r.body["library_id"], office.as_str());
+
+    // The list, by library.
+    let r = api(
+        &app,
+        "GET",
+        &format!("/api/v1/books?library={office}"),
+        &t,
+        None,
+    )
+    .await;
+    let mut ids: Vec<&str> = r.body["books"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["id"].as_str().unwrap())
+        .collect();
+    ids.sort();
+    let mut want = vec![book.as_str(), zine.as_str()];
+    want.sort();
+    assert_eq!(ids, want);
+    let r = api(
+        &app,
+        "GET",
+        &format!("/api/v1/books?library={personal}"),
+        &t,
+        None,
+    )
+    .await;
+    assert_eq!(r.body["books"].as_array().unwrap().len(), 1);
+    let r = api(
+        &app,
+        "GET",
+        &format!("/api/v1/books?library={theirs}"),
+        &t,
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Out of Office: still in the Personal Library, its Office copy gone.
+    let r = api(
+        &app,
+        "DELETE",
+        &format!("/api/v1/books/{book}/libraries/{office}"),
+        &t,
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.body["library_ids"], json!([personal]));
+    assert_eq!(r.body["copies"].as_array().unwrap().len(), 1);
+    // Zine's last library: not without books:delete.
+    let writer = pat(&app, &cookie, &["books:write"]).await;
+    let r = api(
+        &app,
+        "DELETE",
+        &format!("/api/v1/books/{zine}/libraries/{office}"),
+        &writer,
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+    let r = api(
+        &app,
+        "DELETE",
+        &format!("/api/v1/books/{zine}/libraries/{office}"),
+        &t,
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.body["left_catalog"], true);
+    let r = api(&app, "GET", &format!("/api/v1/books/{zine}"), &t, None).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // Adding a book already in the catalog points to filing it instead.
+    let work: String = sqlx::query_scalar("SELECT work_id FROM books WHERE id = ?")
+        .bind(&book)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    let r = api(
+        &app,
+        "POST",
+        "/api/v1/books",
+        &t,
+        Some(json!({"work_id": work})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert!(
+        r.body["message"].as_str().unwrap().contains("/libraries/"),
+        "{}",
+        r.text
+    );
 }

@@ -223,6 +223,77 @@ describe('Libraries', () => {
 		expect(toasts.current?.message).toBe('Left Office');
 	});
 
+	const inv = (over: object = {}) => ({
+		id: 'i1',
+		note: 'Priya',
+		token: 'tok1',
+		state: 'pending',
+		created_by: 'R. Reader',
+		created_at: 0,
+		expires_at: Date.now() + 6.5 * 24 * 60 * 60 * 1000,
+		answered_by: null,
+		answered_at: null,
+		...over
+	});
+
+	it('LIB-08 invites: a link per note, copied when made; pending ones can be copied again or revoked', async () => {
+		twoLibraries();
+		at('/catalog/libraries/house', { library: 'house' });
+		let list: object[] = [
+			inv({
+				id: 'i0',
+				note: 'Mum',
+				token: 'tok0',
+				state: 'accepted',
+				answered_by: 'Mum',
+				answered_at: Date.UTC(2026, 10, 20)
+			})
+		];
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+		const fetch = mockApi({
+			'GET /libraries/house/invites': () => list,
+			'POST /libraries/house/invites': (b: { note: string }) => {
+				const made = inv({ note: b.note });
+				list = [made, ...list];
+				return made;
+			},
+			'POST /libraries/house/invites/i1/revoke': () => {
+				list = list.map((i) =>
+					(i as { id: string }).id === 'i1'
+						? { ...i, state: 'revoked', answered_at: Date.UTC(2026, 10, 29) }
+						: i
+				);
+				return { ok: true };
+			}
+		});
+		render(LibraryPage);
+		const section = screen.getByRole('heading', { name: 'Invites' }).parentElement!;
+		expect(await within(section).findByText('Mum')).toBeInTheDocument();
+		expect(section).toHaveTextContent('Accepted by Mum · Nov 20, 2026');
+		const make = within(section).getByRole('button', { name: 'Create invite link' });
+		expect(make).toBeDisabled();
+		await userEvent.type(within(section).getByLabelText('Who is it for?'), 'Priya');
+		await userEvent.click(make);
+		expect(body(fetch, '/libraries/house/invites')).toEqual({ note: 'Priya' });
+		expect(writeText).toHaveBeenCalledWith(`${location.origin}/join/tok1`);
+		expect(toasts.current?.message).toBe('Copied the invite link for Priya');
+		const card = (await within(section).findByText('Priya')).closest<HTMLElement>('.card')!;
+		expect(card).toHaveTextContent('Pending');
+		expect(card).toHaveTextContent('Expires in 6 days · by R. Reader');
+		expect(card).toHaveTextContent(`${location.origin}/join/tok1`);
+		await userEvent.click(within(card).getByRole('button', { name: 'Copy link' }));
+		expect(writeText).toHaveBeenCalledTimes(2);
+		await userEvent.click(within(card).getByRole('button', { name: 'Revoke' }));
+		expect(toasts.current?.message).toBe('Revoked the invite for Priya');
+		await vi.waitFor(() =>
+			expect(within(section).getByText('Priya').closest('.card')).toHaveTextContent(
+				'Revoked · Nov 29, 2026'
+			)
+		);
+		expect(within(section).queryByRole('button', { name: 'Revoke' })).toBeNull();
+	});
+
 	it('LIB-06 Settings › Account sets the default library', async () => {
 		twoLibraries();
 		at('/settings/account');

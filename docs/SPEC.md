@@ -349,8 +349,40 @@ ways; underneath they're the same kind of access:
 - **A library's page** (`/catalog/libraries/<id>`, trail Catalog ›
   Libraries › *name*): "N books" and **Default** ("New books are added to
   this library by default."), or **Make default**; **Name** with **Rename** ("Renaming
-  it renames it for everyone who owns it." when shared); **Owners**; **Leave
-  library**.
+  it renames it for everyone who owns it." when shared); **Owners**;
+  **Invites**; **Leave library**.
+- **Invites** (any owner; owners are equal: any of them renames, invites,
+  revokes): "Each link lets one person join as an owner, within 7 days."
+  **Who is it for?** (a note, up to 80 characters, unique among the
+  library's links still out) and **Create invite link**, which copies the
+  link (`/join/<token>`, 128 bits) and lists it. Each link, newest first:
+  its note; while out, **Pending**, "Expires in N days · by *owner*", the
+  link itself (always shown, to copy again), **Copy link** and **Revoke**;
+  afterwards "Accepted by *name* · date", "Declined by *name* · date",
+  "Revoked · date" or "Expired · date", until 30 days after it ended, when
+  it's deleted (its link is then unknown). Up to 100 links out per library.
+  An owner leaving revokes the links they made that are still out.
+- **Joining** (`/join/<token>`, like "Sign in with mau"): signed out, sign
+  in first ("Sign in to answer your invite to a library.") and come back.
+  Then "*owner* invites you to co-own *library*.", the account ("Signed in
+  as"), **Continue as *name*** or **Use another account**; then "Co-own
+  *library*?" with its book count and owners, "Its books join your catalog.
+  Your readings, ratings, notes and tags stay private.", **Decline** and
+  **Accept**. Accepting makes the reader an owner: the library's books join
+  their catalog (one book each: one they had gains the library; new ones
+  go to the top of Shelved), with its copies and manual entries, at their
+  next sync; toast "You now co-own *library*" and the library's page.
+  Declining ends the link ("Invite declined"). A used, declined, revoked or
+  expired link says so ("This invite has expired", "…has already been
+  used", "…was declined", "…was revoked"; "Ask *owner* for a new one.");
+  someone who already owns it is offered **Open *library***; an unknown
+  link: "This invite link doesn't work. Ask for a new one."
+- **What co-owners share**: the library's books, copies and manual entries.
+  Each keeps their own readings, rating, notes, tags and reading order,
+  which no other owner sees. A book one owner takes out of a shared library
+  leaves the others' catalogs only if they have nothing of their own on it
+  (no readings, rating, notes or tags, and not reading it); otherwise it
+  goes into their default library (or another of theirs).
 - **Leaving**: never the default library ("You cannot leave your default
   library. Make another library your default first.", or with no other
   library, "…Create another library and make it your default first."), so a
@@ -771,6 +803,9 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | LIB-05 | Leaving | §5a: the sole-owner warning; an empty library's dialog just **Cancel** and **Leave library** (nothing to copy); otherwise the dialog's question, **Copy all my books** with its library (disabled when not copying), **Don't copy any books** with how many would be lost. Copying sends `with_copies` from a library of one's own, `all` from a shared one; not copying, `none`. A book already there stays one; with nobody left the library goes. Toast, then the libraries. | C, A, B |
 | LIB-06 | Default library | Settings › Account's "New books go to" and a library's **Make default** set it, the same on every device; new books, manual entries and imports go there unless another library is chosen. | C, A |
 | LIB-07 | Co-owners | Someone leaving a library others own: the others keep it and its books, less the copies taken along (they see them go). | A |
+| LIB-08 | Invites | A library's **Invites**: a note per link (required, unique among those out), **Create invite link** copies it; pending links show their expiry, maker and link, **Copy link**, **Revoke**; answered or ended ones say how and when. Only owners see or make them (others: not found). Links last 7 days; up to 100 out per library; leaving revokes one's own; ended ones are deleted 30 days after ending (hourly, and before listing). | A, C, B |
+| LIB-09 | Joining | `/join/<token>`: sign in first and back; **Continue as *name*** / **Use another account**; "Co-own *library*?" with books and owners; **Accept** makes the reader an owner (the library's books, copies and manual entries reach them with the next sync; a book they had stays one, keeping their data), **Decline** ends the link; used, declined, revoked, expired and unknown links say so; an owner is offered the library. | A, C, B |
+| LIB-10 | Co-owners' history | One owner taking a book out of a shared library: the others with their own data on it keep it, in their default library; those without lose it, as does the one who took it out. | A |
 | CAT-10 | Library filter | With two or more libraries: the **Libraries** dropdown ("All libraries", a name, "N libraries"; checkboxes, shared ones marked; Escape or a click outside closes it); filtering keeps books in any library ticked; the count reads "n of N". | C |
 | CAT-11 | Choosing books | A checkbox on every book ("Choose *title*"; in the grid, on the cover's bottom corner). At the head of the list, one for all ("Choose all N" / "Clear the choice"; a dash when some are chosen), "N chosen" in place of the count, and the **File in…** picker (disabled until a book is chosen): each library ticked when all the chosen books are in it, a dash when some are, empty when none are. Ticking adds those not in it; unticking removes them all, naming first in a dialog the books that would leave the catalog: "Remove this book from your catalog?" / "Remove books from your catalog?", "Removing this book (these books) from all libraries permanently deletes its readings, rating (their readings, ratings), notes, copies and tags. Proceed?", the books listed, **Cancel**, **Skip this book** / **Skip these** (when other chosen books stay in the catalog: takes only those out), **Remove**. **Manage libraries** opens Libraries. Changed rows are highlighted for a moment (an outline with reduced motion); toasts "Added N books to *library*", "Removed N books from *library*[; M left your catalog]". A new search or filter clears the choice. | C, B |
 
@@ -933,14 +968,15 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | SRV-13 | CORS: `/api/v1`, `/oauth/token`, `/oauth/revoke` and the discovery document allow any origin without credentials, errors included; the cookie API sends no CORS headers and keeps its origin check. | A |
 | SRV-14 | OAuth: exact PKCE (S256), codes for 60 seconds and once (a reused code ends the access it gave), refresh tokens once (a reused one ends the app's access), redirects only to the app's origin or addresses its metadata lists (loopback, app schemes), `iss` on every answer, blocked addresses refused. | A, U |
 | SRV-15 | Tokens: only hashes stored; recovery and reset links end all of an account's tokens; suspension pauses them; per app and person at most 20 live access and 50 spent refresh tokens are kept; expired tokens are deleted hourly; 120 requests a minute per token, 60 a minute per address at the token endpoint and authorize. | A |
+| SRV-16 | The API knows libraries: books' `library_ids`, copies' `library_id`, `GET /libraries`, filing a book into or out of a library (out of its last needs books:delete), `library_id` on adding a book or copy, `?library=` on the list; only the reader's own libraries (others: not found). | A |
 
 ## 15. Verification
 
 | Layer | Where | Runs with | Count (2026-11-29) |
 |---|---|---|---|
 | U: unit | `web/src/lib/*.spec.ts`, `*.svelte.test.ts` for runes modules; Rust `#[test]` | `npx vitest run`, `cargo test` | part of the counts below |
-| C: page and component | `web/src/**/*.svelte.test.ts` (jsdom, Testing Library, mock library in `web/src/test/fixtures.ts`, mock API by route) | `npx vitest run --project client` | 268 web tests in all |
-| A: API | `crates/mau-server/src/**` tests against a temporary SQLite database (`app_tests.rs`, `access_tests.rs`, and per module) | `cargo test` | 287 Rust tests |
+| C: page and component | `web/src/**/*.svelte.test.ts` (jsdom, Testing Library, mock library in `web/src/test/fixtures.ts`, mock API by route) | `npx vitest run --project client` | 274 web tests in all |
+| A: API | `crates/mau-server/src/**` tests against a temporary SQLite database (`app_tests.rs`, `access_tests.rs`, and per module) | `cargo test` | 299 Rust tests |
 | B: Firefox | `web/browser-tests/` (headless Firefox via puppeteer-core, throwaway seeded servers on free ports; axe-core for WCAG 2.1 AA) | `just browser-test` | 42 steps (+1 with `MAU_BROWSER_NETWORK=1`) |
 | E: Playwright | `web/e2e/` (Chromium) | `just e2e`, and in CI | 5 |
 
