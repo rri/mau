@@ -3,4 +3,4 @@
 /**
  * What leaving does with the library's books.
  */
-export type LeaveBooks = "with_copies" | "all" | "mine" | "none";
+export type LeaveBooks = "with_copies" | "all" | "none";

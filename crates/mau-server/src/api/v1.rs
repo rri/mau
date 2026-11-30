@@ -516,10 +516,7 @@ struct ListQuery {
     limit: Option<i64>,
 }
 
-/// SQL for "the book's latest reading is finished".
-const FINISHED: &str = "EXISTS (SELECT 1 FROM readings r WHERE r.book_id = b.id AND r.deleted = 0
-    AND r.finished_on IS NOT NULL
-    AND r.id = (SELECT MAX(x.id) FROM readings x WHERE x.book_id = b.id AND x.deleted = 0))";
+use library::FINISHED;
 
 async fn list_books(
     State(state): State<AppState>,
@@ -673,38 +670,6 @@ async fn check_edition(
     }
 }
 
-/// Rank before the first inactive book (a new or paused book's place).
-async fn top_of_inactive(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-    except: &str,
-) -> sqlx::Result<String> {
-    let first: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT MIN(b.rank) FROM books b WHERE b.user_id = ? AND b.deleted = 0 AND b.active = 0 AND b.id != ? AND NOT {FINISHED}"
-    )))
-    .bind(user_id)
-    .bind(except)
-    .fetch_one(conn)
-    .await?;
-    Ok(mau_core::rank::between(None, first.as_deref()))
-}
-
-/// Rank after the last active book (where a started or resumed book goes).
-async fn end_of_active(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-    except: &str,
-) -> sqlx::Result<String> {
-    let last: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT MAX(b.rank) FROM books b WHERE b.user_id = ? AND b.deleted = 0 AND b.active = 1 AND b.id != ? AND NOT {FINISHED}"
-    )))
-    .bind(user_id)
-    .bind(except)
-    .fetch_one(conn)
-    .await?;
-    Ok(mau_core::rank::between(last.as_deref(), None))
-}
-
 async fn add_book(
     State(state): State<AppState>,
     auth: TokenAuth,
@@ -839,7 +804,7 @@ async fn add_book(
         ));
     }
     let id = new_id();
-    let rank = top_of_inactive(b.conn(), &user_id, "").await?;
+    let rank = library::top_of_inactive(b.conn(), &user_id, "").await?;
     let applied = b
         .apply(
             &state,
@@ -1441,7 +1406,7 @@ async fn start(
         };
         b.apply(&state, &user_id, kind).await?;
     }
-    let rank = end_of_active(b.conn(), &user_id, &id).await?;
+    let rank = library::end_of_active(b.conn(), &user_id, &id).await?;
     b.apply(
         &state,
         &user_id,
@@ -1470,7 +1435,7 @@ async fn pause(
     let mut b = Batch::begin(&state).await?;
     let s = status(b.conn(), &user_id, &id).await?;
     if s.active && !s.finished() {
-        let rank = top_of_inactive(b.conn(), &user_id, &id).await?;
+        let rank = library::top_of_inactive(b.conn(), &user_id, &id).await?;
         b.apply(
             &state,
             &user_id,

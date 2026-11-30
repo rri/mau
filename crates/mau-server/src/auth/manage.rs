@@ -125,7 +125,6 @@ pub async fn delete_account(
             ));
         }
     }
-    crate::library::delete_user_data(&mut tx, &s.user.id).await?;
     sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(&s.user.id)
         .execute(&mut *tx)

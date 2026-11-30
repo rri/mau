@@ -45,11 +45,6 @@ const full = new Intl.DateTimeFormat('en-US', {
 	year: 'numeric',
 	timeZone: 'UTC'
 });
-const monthYear = new Intl.DateTimeFormat('en-US', {
-	month: 'short',
-	year: 'numeric',
-	timeZone: 'UTC'
-});
 
 /** Imported reads without a date are stored with this placeholder. */
 export const UNKNOWN_DATE = '0000-01-01';
@@ -71,8 +66,6 @@ export function readingSpan(started: string, finished: string | null): string {
 }
 
 export const fmtMonthDay = (d: string) => monthDay.format(new Date(d + 'T00:00:00Z'));
-export const fmtMonthYear = (d: string) =>
-	d === UNKNOWN_DATE ? 'date unknown' : monthYear.format(new Date(d + 'T00:00:00Z'));
 
 /** The local date of an epoch-ms instant in a time zone. */
 export function dateOfMs(ms: number, timeZone: string): string {

@@ -50,6 +50,12 @@ pub fn short_id() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
+/// A token for a link people pass around (a published item, an invite to
+/// a library): shorter than a session token, still unguessable (128 bits).
+pub fn link_token() -> String {
+    random_token()[..22].to_string()
+}
+
 pub fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }

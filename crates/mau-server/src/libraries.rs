@@ -120,7 +120,8 @@ async fn name_free(
     Ok(())
 }
 
-async fn owns(conn: &mut SqliteConnection, user_id: &str, id: &str) -> ApiResult<()> {
+/// Refuses a library that isn't the reader's (as not found).
+pub(crate) async fn owns(conn: &mut SqliteConnection, user_id: &str, id: &str) -> ApiResult<()> {
     library::library_for(conn, user_id, Some(id))
         .await?
         .map(|_| ())
@@ -231,11 +232,8 @@ pub async fn update(
 pub enum LeaveBooks {
     /// All of them, with their copies (they leave the library with you).
     WithCopies,
-    /// All of them, without copies.
+    /// All of them, without copies (they stay with the other owners).
     All,
-    /// Only those with the reader's data on them (started, finished,
-    /// active, rated, with notes); the rest leave their catalog.
-    Mine,
     /// None: books in no other library of the reader's leave their catalog.
     None,
 }
@@ -312,22 +310,16 @@ pub async fn leave(
     let seq = library::next_seq(&mut tx).await?;
     let now = now_ms();
 
-    // The library's books, each with whether the reader has data on it.
-    let held: Vec<(String, String, bool)> = sqlx::query_as(
-        "SELECT h.id, h.work_id, EXISTS (
-             SELECT 1 FROM books b WHERE b.user_id = ?2 AND b.work_id = h.work_id AND b.deleted = 0
-             AND (b.active = 1 OR b.rating > 0 OR b.notes != ''
-                  OR EXISTS (SELECT 1 FROM readings r WHERE r.book_id = b.id AND r.deleted = 0)))
-         FROM holdings h WHERE h.library_id = ?1 AND h.deleted = 0",
-    )
-    .bind(&id)
-    .bind(user_id)
-    .fetch_all(&mut *tx)
-    .await?;
+    // The library's books: (holding, work).
+    let held: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, work_id FROM holdings WHERE library_id = ? AND deleted = 0")
+            .bind(&id)
+            .fetch_all(&mut *tx)
+            .await?;
     let mut moved = 0;
-    for (holding, work, mine) in &held {
-        if req.books == LeaveBooks::None || (req.books == LeaveBooks::Mine && !mine) {
-            continue;
+    for (holding, work) in &held {
+        if req.books == LeaveBooks::None {
+            break;
         }
         let (target, _) = hold(&mut tx, &into, work, now, seq).await?;
         items_for_owners(&mut tx, &into, work, now, seq).await?;
@@ -379,7 +371,7 @@ pub async fn leave(
     // The reader's items: in another of their libraries, sent again (their
     // libraries changed); in none, out of the catalog.
     let mut removed = 0;
-    for (_, work, _) in &held {
+    for (_, work) in &held {
         let book: Option<(String, bool)> = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT b.id, EXISTS (SELECT 1 FROM holdings h WHERE h.work_id = b.work_id AND h.deleted = 0
                                   AND h.library_id IN {})
@@ -618,31 +610,19 @@ mod tests {
         );
     }
 
-    /// LIB-05: without copies, all of them, or only those with the reader's
-    /// data; the others leave the catalog.
+    /// LIB-05: all of them without copies, or none: then those in no other
+    /// library leave the catalog.
     #[tokio::test]
     async fn leaving_without_copies() {
         let (app, me, home, office) = two_libraries().await;
-        work(&app, "w3").await;
-        sync(&app, &me, json!([op("g", 1002, json!({"type": "book.create", "id": "b3", "library_id": home, "work_id": "w3", "rank": "T", "added_at": 1}))])).await;
-        let (status, res) = leave(&app, &me, &home, &office, "mine").await;
-        // b1 (started) moves; b2 is in Office already; b3, untouched, goes.
-        assert_eq!((status, res), (200, json!({"moved": 1, "removed": 1})));
+        let (status, res) = leave(&app, &me, &home, &office, "all").await;
+        assert_eq!((status, res), (200, json!({"moved": 2, "removed": 0})));
         let res = sync(&app, &me, json!([])).await;
-        let ids: Vec<&str> = live(&res, "books")
-            .iter()
-            .map(|b| b["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids.len(), 2);
-        assert!(ids.contains(&"b1") && ids.contains(&"b2"));
+        assert_eq!(live(&res, "books").len(), 2);
         assert!(
             live(&res, "copies").is_empty(),
             "copies stayed with the library"
         );
-
-        let (app, me, home, office) = two_libraries().await;
-        let (_, res) = leave(&app, &me, &home, &office, "all").await;
-        assert_eq!(res, json!({"moved": 2, "removed": 0}));
 
         // Moving none (no library named): b2 stays, in Office; b1 goes,
         // reading and all.
@@ -666,12 +646,12 @@ mod tests {
         assert_eq!(ids, ["b2"]);
         assert!(live(&res, "readings").is_empty());
         assert_eq!(libs(&res), [("Office".to_string(), true)]);
-        // Moving some needs a library to move them into.
+        // Moving them needs a library to move them into.
         let (app, me, home, _) = two_libraries().await;
         let (status, _) = app
             .post(
                 &format!("/api/libraries/{home}/leave"),
-                json!({"books": "mine"}),
+                json!({"books": "all"}),
                 Some(&me),
             )
             .await;

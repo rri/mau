@@ -30,12 +30,6 @@ export function withWhom(l: LibraryRow): string {
 	return `with ${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
-/** A library's name, and who it's shared with, as plain text. */
-export function libraryLabel(l: LibraryRow): string {
-	const w = withWhom(l);
-	return w ? `${l.name} (${w})` : l.name;
-}
-
 /** The libraries a book is in, by name, in the reader's order. */
 export function booksLibraries(d: Data, ids: readonly string[]): LibraryRow[] {
 	return librariesOf(d).filter((l) => ids.includes(l.id));

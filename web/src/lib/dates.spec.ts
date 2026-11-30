@@ -1,14 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-	addDays,
-	ago,
-	daysBetween,
-	readingSpan,
-	fmtDate,
-	fmtMonthYear,
-	todayIn,
-	UNKNOWN_DATE
-} from './dates.ts';
+import { addDays, ago, daysBetween, readingSpan, fmtDate, todayIn, UNKNOWN_DATE } from './dates.ts';
 
 describe('dates', () => {
 	it('DATE-01 today is the calendar date in the reader’s time zone', () => {
@@ -39,7 +30,6 @@ describe('dates', () => {
 	it('DATE-04 imported reads without a date say so', () => {
 		expect(fmtDate('2026-10-28')).toBe('Oct 28, 2026');
 		expect(fmtDate(UNKNOWN_DATE)).toBe('date unknown');
-		expect(fmtMonthYear(UNKNOWN_DATE)).toBe('date unknown');
 	});
 
 	it('BOOK-17 a reading’s span says what’s known', () => {

@@ -2012,3 +2012,22 @@ it without losing anything.
   first.
 - "Copied", though the book strictly moves: the leave dialog's "Copy all
   my books" already calls this kind of transfer a copy.
+
+### A cleanup; the migrations stay (2026-11-29)
+
+- **The migrations were not collapsed.** Collapsing the 15 into one
+  baseline was tried (built both ways, the schemas matched exactly, and
+  maubooks.org could have adopted it on start), but anyone running an
+  older version elsewhere would then have to upgrade in two steps. The user
+  chose not to assume nobody does: the 15 stay, run once on a new install.
+  A collapse belongs at a versioned release ("upgrade to the last 0.x
+  first").
+- **Cleanup**: the leave option `mine` (no screen offers it since the leave
+  dialog changed; only the app uses that endpoint) and an empty
+  `delete_user_data` went; the API's own copies of "top of the shelved
+  books" and "end of the books being read" became the library's; one
+  link-token helper for published items and invites; one `owns` check for
+  libraries; unused web helpers (`libraryLabel`, `fmtMonthYear`) gone. The
+  browser's store upgrade no longer spells out the step to version 2: any
+  upgrade starts the copy afresh and keeps unsent changes, which is what
+  that step did.

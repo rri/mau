@@ -11,7 +11,7 @@ use crate::app::AppState;
 use crate::auth::handlers::{Ok_, ok};
 use crate::auth::session::Authed;
 use crate::error::{ApiError, ApiResult};
-use crate::util::{new_id, now_ms, random_token};
+use crate::util::{link_token, new_id, now_ms};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, sqlx::FromRow)]
 #[ts(export)]
@@ -51,11 +51,6 @@ pub struct NewPublication {
     pub library_id: Option<String>,
     pub include_ratings: bool,
     pub include_notes: bool,
-}
-
-/// Link tokens are shorter than session tokens but still unguessable (128 bits).
-fn link_token() -> String {
-    random_token()[..22].to_string()
 }
 
 pub async fn create(

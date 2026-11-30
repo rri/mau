@@ -2067,7 +2067,7 @@ async fn publishing_through_the_api() {
     // The app's change shows in Settings › Publishing too.
     let (_, published) = app.get("/api/publications", Some(&cookie)).await;
     assert_eq!(published[0]["kind"], "catalog");
-    // Another reader's share: not found, and untouched.
+    // Another reader's item: not found, and untouched.
     let (_, other) = app.user("juno", false).await;
     let o = pat(&app, &other, &["publishing:write"]).await;
     let r = api(

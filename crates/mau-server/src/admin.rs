@@ -151,7 +151,6 @@ pub async fn delete_user(
     if is_admin && active_admins(&mut tx).await? <= 1 {
         return Err(last_admin());
     }
-    library::delete_user_data(&mut tx, &id).await?;
     sqlx::query("DELETE FROM users WHERE id = ?")
         .bind(&id)
         .execute(&mut *tx)

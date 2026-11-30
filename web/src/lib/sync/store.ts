@@ -25,21 +25,15 @@ export class Store {
 	}
 
 	static async open(userId: string): Promise<Store> {
+		// A new version of the stores means a fresh download: the copy kept
+		// goes (the server has it all), but not unsent changes.
 		const db = await openDB(Store.dbName(userId), 2, {
-			upgrade(db, oldVersion, _newVersion, tx) {
-				if (oldVersion < 1) {
-					for (const s of STORES) db.createObjectStore(s);
+			upgrade(db) {
+				for (const s of [...db.objectStoreNames]) if (s !== 'outbox') db.deleteObjectStore(s);
+				for (const s of STORES) db.createObjectStore(s);
+				db.createObjectStore('meta');
+				if (!db.objectStoreNames.contains('outbox'))
 					db.createObjectStore('outbox', { autoIncrement: true });
-					db.createObjectStore('meta');
-					return;
-				}
-				// 2: books name the libraries holding them. A copy from before
-				// is downloaded again (unsent changes stay and go after).
-				if (oldVersion < 2) {
-					for (const s of STORES) tx.objectStore(s).clear();
-					tx.objectStore('meta').delete('since');
-					tx.objectStore('meta').delete('download');
-				}
 			}
 		});
 		return new Store(db);

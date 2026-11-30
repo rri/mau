@@ -12,7 +12,7 @@ use axum::Json;
 use axum::extract::State;
 use mau_core::hlc::Hlc;
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, Sqlite, SqliteConnection, Transaction};
+use sqlx::{AssertSqlSafe, SqliteConnection};
 use ts_rs::TS;
 
 use crate::app::AppState;
@@ -633,19 +633,44 @@ pub async fn library_for(
     }
 }
 
-/// Rank before the reader's first unfinished inactive book: where a new
-/// book goes in their Reading order.
-pub async fn top_of_inactive(conn: &mut SqliteConnection, user_id: &str) -> sqlx::Result<String> {
-    let first: Option<String> = sqlx::query_scalar(
-        "SELECT MIN(b.rank) FROM books b WHERE b.user_id = ?1 AND b.deleted = 0 AND b.active = 0
-           AND NOT EXISTS (SELECT 1 FROM readings r WHERE r.book_id = b.id AND r.deleted = 0
-                           AND r.finished_on IS NOT NULL
-                           AND r.id = (SELECT MAX(id) FROM readings x WHERE x.book_id = b.id AND x.deleted = 0))",
-    )
+/// SQL: whether book `b`'s latest reading is finished.
+pub const FINISHED: &str =
+    "EXISTS (SELECT 1 FROM readings r WHERE r.book_id = b.id AND r.deleted = 0
+    AND r.finished_on IS NOT NULL
+    AND r.id = (SELECT MAX(x.id) FROM readings x WHERE x.book_id = b.id AND x.deleted = 0))";
+
+/// Rank before the reader's first shelved book (unfinished, not being
+/// read), leaving out book `except`: where a new or paused book goes.
+pub async fn top_of_inactive(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    except: &str,
+) -> sqlx::Result<String> {
+    let first: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT MIN(b.rank) FROM books b WHERE b.user_id = ? AND b.deleted = 0 AND b.active = 0 AND b.id != ? AND NOT {FINISHED}"
+    )))
     .bind(user_id)
+    .bind(except)
     .fetch_one(conn)
     .await?;
     Ok(mau_core::rank::between(None, first.as_deref()))
+}
+
+/// Rank after the reader's last book being read, leaving out `except`:
+/// where a started or resumed book goes.
+pub async fn end_of_active(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    except: &str,
+) -> sqlx::Result<String> {
+    let last: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT MAX(b.rank) FROM books b WHERE b.user_id = ? AND b.deleted = 0 AND b.active = 1 AND b.id != ? AND NOT {FINISHED}"
+    )))
+    .bind(user_id)
+    .bind(except)
+    .fetch_one(conn)
+    .await?;
+    Ok(mau_core::rank::between(last.as_deref(), None))
 }
 
 /// Makes `library` hold `work`. Returns the holding and whether it's new.
@@ -707,7 +732,7 @@ pub async fn items_for_owners(
         .await?
         .rows_affected();
         if n == 0 {
-            let rank = top_of_inactive(conn, &owner).await?;
+            let rank = top_of_inactive(conn, &owner, "").await?;
             sqlx::query(
                 "INSERT INTO books (id, user_id, work_id, rank, added_at, clock, seq) VALUES (?, ?, ?, ?, ?, '{}', ?)",
             )
@@ -2588,15 +2613,6 @@ pub async fn download(
         next,
         books_total,
     }))
-}
-
-/// Deletes what a user owns that foreign-key cascades don't reach.
-/// (Books, readings, private works, etc. all cascade from `users`.)
-pub async fn delete_user_data(
-    _tx: &mut Transaction<'_, Sqlite>,
-    _user_id: &str,
-) -> sqlx::Result<()> {
-    Ok(())
 }
 
 #[cfg(test)]

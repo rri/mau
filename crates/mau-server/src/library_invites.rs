@@ -19,9 +19,9 @@ use ts_rs::TS;
 use crate::app::AppState;
 use crate::auth::session::Authed;
 use crate::error::{ApiError, ApiResult};
-use crate::libraries::{LibraryOwner, MAX_LIBRARIES};
+use crate::libraries::{LibraryOwner, MAX_LIBRARIES, owns};
 use crate::library::{self, library_for, top_of_inactive};
-use crate::util::{new_id, now_ms, random_token};
+use crate::util::{link_token, new_id, now_ms};
 
 /// How long a link works.
 pub const INVITE_DAYS: i64 = 7;
@@ -135,13 +135,6 @@ pub fn schedule_cleanup(db: sqlx::SqlitePool) {
     });
 }
 
-async fn owns(conn: &mut SqliteConnection, user_id: &str, id: &str) -> ApiResult<()> {
-    library_for(conn, user_id, Some(id))
-        .await?
-        .map(|_| ())
-        .ok_or_else(|| ApiError::not_found("No such library."))
-}
-
 /// `GET /api/libraries/<id>/invites`: the library's invites, newest first.
 pub async fn list(
     State(state): State<AppState>,
@@ -216,8 +209,7 @@ pub async fn create(
         ));
     }
     let invite = new_id();
-    // 128 bits, like a published item's link.
-    let token = random_token()[..22].to_string();
+    let token = link_token();
     sqlx::query(
         "INSERT INTO library_invites (id, library_id, token, note, created_by, created_at, expires_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -454,7 +446,7 @@ async fn join(
         .await?
         .rows_affected();
         if n == 0 {
-            let rank = top_of_inactive(conn, user_id).await?;
+            let rank = top_of_inactive(conn, user_id, "").await?;
             sqlx::query(
                 "INSERT INTO books (id, user_id, work_id, rank, added_at, clock, seq) VALUES (?, ?, ?, ?, ?, '{}', ?)",
             )
