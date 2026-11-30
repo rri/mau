@@ -9,7 +9,8 @@
 	import type { LeaveBooks } from '#lib/api/generated/LeaveBooks.ts';
 	import type { LeaveResult } from '#lib/api/generated/LeaveResult.ts';
 	import { library } from '#lib/library.svelte.ts';
-	import { librariesOf } from '#lib/libraries.ts';
+	import { DEFAULT_WARNING, SHARE_DEFAULT_WARNING, librariesOf } from '#lib/libraries.ts';
+	import AskDialog from '#lib/components/AskDialog.svelte';
 	import { plural } from '#lib/derive.ts';
 	import { dateOfMs, fmtDate } from '#lib/dates.ts';
 	import { auth } from '#lib/auth.svelte.ts';
@@ -102,8 +103,16 @@
 		}
 	}
 
-	async function invite(e: SubmitEvent) {
+	/** Asking first: making it the default, or sharing the default. */
+	let asking = $state<'default' | 'share' | null>(null);
+
+	function invite(e: SubmitEvent) {
 		e.preventDefault();
+		if (lib?.default) asking = 'share';
+		else createInvite();
+	}
+	async function createInvite() {
+		asking = null;
 		inviteError = '';
 		busy = true;
 		try {
@@ -221,8 +230,7 @@
 					class="btn"
 					type="button"
 					disabled={busy || !library.online}
-					onclick={() => save({ default: true }, `${lib.name} is your default library`)}
-					>Make default</button
+					onclick={() => (asking = 'default')}>Make default</button
 				>
 			</div>
 		{/if}
@@ -325,6 +333,27 @@
 	</div>
 	{#if !library.online}<p class="help pad">Changing libraries needs a connection.</p>{/if}
 	{#if error}<p class="error pad" role="alert">{error}</p>{/if}
+
+	{#if asking === 'default'}
+		<AskDialog
+			title="Make {lib.name} your default library?"
+			text={DEFAULT_WARNING}
+			action="Make default"
+			onconfirm={() => {
+				asking = null;
+				save({ default: true }, `${lib.name} is your default library`);
+			}}
+			oncancel={() => (asking = null)}
+		/>
+	{:else if asking === 'share'}
+		<AskDialog
+			title="Share your default library?"
+			text={SHARE_DEFAULT_WARNING}
+			action="Create invite link"
+			onconfirm={createInvite}
+			oncancel={() => (asking = null)}
+		/>
+	{/if}
 
 	{#if leaving}
 		<div class="dialog-back" role="presentation">

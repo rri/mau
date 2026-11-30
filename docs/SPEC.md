@@ -399,7 +399,17 @@ ways; underneath they're the same kind of access:
   Toast "Left *name*[: N books copied to *other*][, M gone from your
   catalog]".
 - **The default library** is chosen on a library's page or in Settings ›
-  Account ("New books go to"), saved at once, the same on every device.
+  Account ("New books go to"), the same on every device, after a
+  confirmation for any library: "Make *name* your default library?", "New
+  books you add go into this library by default. Books may also be copied
+  here without your action, for instance, a book you've read or noted, if a
+  co-owner removes it from another library you share.", **Cancel** (in
+  Settings the choice goes back) or **Make default**. Creating an invite
+  link for the default library asks too: "Share your default library?",
+  "This is your default library. Books may be copied here without your
+  action and shared with its co-owners, for instance, a book you've read or
+  noted, if a co-owner removes it from another library you share.",
+  **Cancel** or **Create invite link**.
 - Making, renaming, the default and leaving need a connection ("Libraries
   need a connection."); putting books in and taking them out work offline.
 
@@ -801,7 +811,7 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | LIB-03 | A library's page | Its books, **Default** or **Make default**, **Rename** (for everyone; "Renaming it renames it for everyone who owns it." when shared), **Owners** (you marked). Someone else's: "This isn't one of your libraries." | C, A |
 | LIB-04 | The default library | "New books are added to this library by default."; **Leave library…** is disabled: "You cannot leave your default library. Make another library your default first." (with no other library: "Create another library and make it your default first."). The server refuses it too ("…Make a different library your default first."). | C, A |
 | LIB-05 | Leaving | §5a: the sole-owner warning; an empty library's dialog just **Cancel** and **Leave library** (nothing to copy); otherwise the dialog's question, **Copy all my books** with its library (disabled when not copying), **Don't copy any books** with how many would be lost. Copying sends `with_copies` from a library of one's own, `all` from a shared one; not copying, `none`. A book already there stays one; with nobody left the library goes. Toast, then the libraries. | C, A, B |
-| LIB-06 | Default library | Settings › Account's "New books go to" and a library's **Make default** set it, the same on every device; new books, manual entries and imports go there unless another library is chosen. | C, A |
+| LIB-06 | Default library | Settings › Account's "New books go to" and a library's **Make default** set it, after "Make *name* your default library?" (always; Cancel changes nothing, and in Settings puts the choice back); an invite link for the default library first asks "Share your default library?". | C |
 | LIB-07 | Co-owners | Someone leaving a library others own: the others keep it and its books, less the copies taken along (they see them go). | A |
 | LIB-08 | Invites | A library's **Invites**: a note per link (required, unique among those out), **Create invite link** copies it; pending links show their expiry, maker and link, **Copy link**, **Revoke**; answered or ended ones say how and when. Only owners see or make them (others: not found). Links last 7 days; up to 100 out per library; leaving revokes one's own; ended ones are deleted 30 days after ending (hourly, and before listing). | A, C, B |
 | LIB-09 | Joining | `/join/<token>`: sign in first and back; **Continue as *name*** / **Use another account**; "Co-own *library*?" with books and owners; **Accept** makes the reader an owner (the library's books, copies and manual entries reach them with the next sync; a book they had stays one, keeping their data), **Decline** ends the link; used, declined, revoked, expired and unknown links say so; an owner is offered the library. | A, C, B |
@@ -975,7 +985,7 @@ them. "—" marks a behavior with no automated test; §15 lists why.
 | Layer | Where | Runs with | Count (2026-11-29) |
 |---|---|---|---|
 | U: unit | `web/src/lib/*.spec.ts`, `*.svelte.test.ts` for runes modules; Rust `#[test]` | `npx vitest run`, `cargo test` | part of the counts below |
-| C: page and component | `web/src/**/*.svelte.test.ts` (jsdom, Testing Library, mock library in `web/src/test/fixtures.ts`, mock API by route) | `npx vitest run --project client` | 274 web tests in all |
+| C: page and component | `web/src/**/*.svelte.test.ts` (jsdom, Testing Library, mock library in `web/src/test/fixtures.ts`, mock API by route) | `npx vitest run --project client` | 275 web tests in all |
 | A: API | `crates/mau-server/src/**` tests against a temporary SQLite database (`app_tests.rs`, `access_tests.rs`, and per module) | `cargo test` | 299 Rust tests |
 | B: Firefox | `web/browser-tests/` (headless Firefox via puppeteer-core, throwaway seeded servers on free ports; axe-core for WCAG 2.1 AA) | `just browser-test` | 42 steps (+1 with `MAU_BROWSER_NETWORK=1`) |
 | E: Playwright | `web/e2e/` (Chromium) | `just e2e`, and in CI | 5 |

@@ -35,6 +35,10 @@ function twoLibraries() {
 	return useLibrary(d);
 }
 
+/** Said before making any library the default. */
+const DW =
+	'New books you add go into this library by default. Books may also be copied here without your action, for instance, a book you’ve read or noted, if a co-owner removes it from another library you share.';
+
 beforeEach(() => {
 	freezeTime();
 	signIn();
@@ -107,7 +111,17 @@ describe('Libraries', () => {
 		await userEvent.click(screen.getByRole('button', { name: 'Rename' }));
 		expect(body(fetch, '/libraries/house')).toEqual({ name: 'Our Books' });
 		expect(toasts.current?.message).toBe('Renamed');
+		// Asked first, every time; Cancel changes nothing.
+		fetch.mockClear();
 		await userEvent.click(screen.getByRole('button', { name: 'Make default' }));
+		let ask = screen.getByRole('dialog', { name: 'Make Household your default library?' });
+		expect(ask).toHaveTextContent(DW);
+		await userEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(fetch).not.toHaveBeenCalled();
+		await userEvent.click(screen.getByRole('button', { name: 'Make default' }));
+		ask = screen.getByRole('dialog', { name: 'Make Household your default library?' });
+		await userEvent.click(within(ask).getByRole('button', { name: 'Make default' }));
 		expect(body(fetch, '/libraries/house')).toEqual({ default: true });
 		expect(toasts.current?.message).toBe('Household is your default library');
 	});
@@ -294,6 +308,32 @@ describe('Libraries', () => {
 		expect(within(section).queryByRole('button', { name: 'Revoke' })).toBeNull();
 	});
 
+	it('LIB-08 sharing the default library asks first', async () => {
+		useLibrary();
+		at('/catalog/libraries/lib-personal', { library: 'lib-personal' });
+		const fetch = mockApi({
+			'GET /libraries/lib-personal/invites': [],
+			'POST /libraries/lib-personal/invites': inv({ note: 'Priya' })
+		});
+		vi.stubGlobal('navigator', {
+			...navigator,
+			clipboard: { writeText: vi.fn().mockResolvedValue(undefined) }
+		});
+		render(LibraryPage);
+		await userEvent.type(screen.getByLabelText('Who is it for?'), 'Priya');
+		await userEvent.click(screen.getByRole('button', { name: 'Create invite link' }));
+		let ask = screen.getByRole('dialog', { name: 'Share your default library?' });
+		expect(ask).toHaveTextContent(
+			'This is your default library. Books may be copied here without your action and shared with its co-owners, for instance, a book you’ve read or noted, if a co-owner removes it from another library you share.'
+		);
+		await userEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
+		expect(fetch.mock.calls.some(([, i]) => i?.method === 'POST')).toBe(false);
+		await userEvent.click(screen.getByRole('button', { name: 'Create invite link' }));
+		ask = screen.getByRole('dialog', { name: 'Share your default library?' });
+		await userEvent.click(within(ask).getByRole('button', { name: 'Create invite link' }));
+		expect(body(fetch, '/libraries/lib-personal/invites')).toEqual({ note: 'Priya' });
+	});
+
 	it('LIB-06 Settings › Account sets the default library', async () => {
 		twoLibraries();
 		at('/settings/account');
@@ -302,7 +342,16 @@ describe('Libraries', () => {
 		const field = screen.getByLabelText('New books go to');
 		expect(screen.queryByText(/Saved as soon/)).toBeNull();
 		expect(field).toHaveDisplayValue('Personal Library');
+		// Asked first; Cancel puts the choice back.
 		await userEvent.selectOptions(field, 'house');
+		let ask = screen.getByRole('dialog', { name: 'Make Household your default library?' });
+		expect(ask).toHaveTextContent(DW);
+		await userEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
+		expect(field).toHaveDisplayValue('Personal Library');
+		expect(fetch.mock.calls.some(([, i]) => i?.method === 'PATCH')).toBe(false);
+		await userEvent.selectOptions(field, 'house');
+		ask = screen.getByRole('dialog', { name: 'Make Household your default library?' });
+		await userEvent.click(within(ask).getByRole('button', { name: 'Make default' }));
 		expect(body(fetch, '/libraries/house')).toEqual({ default: true });
 		expect(toasts.current?.message).toBe('Household is your default library');
 	});

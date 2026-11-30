@@ -9,7 +9,8 @@
 	import { setAppearance, storedAppearance, type Appearance } from '#lib/theme.ts';
 	import { toasts } from '#lib/toast.svelte.ts';
 	import PageHead from '#lib/components/PageHead.svelte';
-	import { defaultLibrary, librariesOf } from '#lib/libraries.ts';
+	import { DEFAULT_WARNING, defaultLibrary, librariesOf } from '#lib/libraries.ts';
+	import AskDialog from '#lib/components/AskDialog.svelte';
 
 	const me = auth.me!;
 	let displayName = $state(me.display_name);
@@ -55,8 +56,19 @@
 	const libraries = $derived(librariesOf(library.view));
 	const defaultId = $derived(defaultLibrary(library.view)?.id ?? '');
 	let libError = $state('');
-	async function setDefault(e: Event) {
-		const id = (e.currentTarget as HTMLSelectElement).value;
+	/** The library chosen, waiting for the confirmation. */
+	let making = $state<string | null>(null);
+	let picker: HTMLSelectElement | undefined = $state();
+	function chooseDefault(e: Event) {
+		making = (e.currentTarget as HTMLSelectElement).value;
+	}
+	function keepDefault() {
+		making = null;
+		if (picker) picker.value = defaultId;
+	}
+	async function setDefault() {
+		const id = making ?? '';
+		making = null;
 		libError = '';
 		try {
 			await patch(`/libraries/${id}`, { default: true });
@@ -132,13 +144,27 @@
 <div class="sec">
 	<h2>Default library</h2>
 	<label class="field"
-		>New books go to<select value={defaultId} onchange={setDefault} disabled={!library.online}>
+		>New books go to<select
+			bind:this={picker}
+			value={defaultId}
+			onchange={chooseDefault}
+			disabled={!library.online}
+		>
 			{#each libraries as l (l.id)}<option value={l.id}>{l.name}</option>{/each}
 		</select></label
 	>
 	{#if !library.online}<p class="help">Changing it needs a connection.</p>{/if}
 	{#if libError}<p class="error" role="alert">{libError}</p>{/if}
 </div>
+{#if making}
+	<AskDialog
+		title="Make {library.view.libraries.get(making)?.name ?? 'it'} your default library?"
+		text={DEFAULT_WARNING}
+		action="Make default"
+		onconfirm={setDefault}
+		oncancel={keepDefault}
+	/>
+{/if}
 
 <div class="sec">
 	<h2>Appearance (this device)</h2>

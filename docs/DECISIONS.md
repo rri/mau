@@ -1991,3 +1991,24 @@ it without losing anything.
   rounded box with a white edge on a dark translucent backing reads on any
   cover; chosen, it's the accent with the theme's on-accent tick. High
   contrast mode gets the system's checkbox.
+
+### The default library asks first (2026-11-29)
+
+- **The hole:** a book a co-owner takes out of a shared library moves into
+  the default library of any other owner with their own data on it; if
+  that default is itself shared, the book reaches people who never chose
+  to see it. Forbidding shared defaults was considered (the cleanest
+  guarantee); the user chose, for now, to keep it simple and warn instead.
+- **Making any library the default asks first**, shared or not (it may be
+  shared later, or being shared now): "New books you add go into this
+  library by default. Books may also be copied here without your action,
+  for instance, a book you've read or noted, if a co-owner removes it from
+  another library you share." The user's wording, with "added to" for
+  "created in" (books are added to libraries), and naming which books can
+  arrive (only those with the reader's own data).
+- **Creating an invite link for the default library asks too**: "This is
+  your default library. Books may be copied here without your action and
+  shared with its co-owners, for instance, …". Every time, not just the
+  first.
+- "Copied", though the book strictly moves: the leave dialog's "Copy all
+  my books" already calls this kind of transfer a copy.

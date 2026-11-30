@@ -40,3 +40,12 @@ export function libraryLabel(l: LibraryRow): string {
 export function booksLibraries(d: Data, ids: readonly string[]): LibraryRow[] {
 	return librariesOf(d).filter((l) => ids.includes(l.id));
 }
+
+/** Said before a library becomes the default (any library: it may be
+ *  shared later). */
+export const DEFAULT_WARNING =
+	'New books you add go into this library by default. Books may also be copied here without your action, for instance, a book you’ve read or noted, if a co-owner removes it from another library you share.';
+
+/** Said before sharing the default library (an invite link for it). */
+export const SHARE_DEFAULT_WARNING =
+	'This is your default library. Books may be copied here without your action and shared with its co-owners, for instance, a book you’ve read or noted, if a co-owner removes it from another library you share.';
