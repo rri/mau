@@ -105,6 +105,17 @@
 		if (lost.length) onleft?.(lost);
 	}
 
+	/** A long list shows its first and last few, saying how many between. */
+	const EDGE = 5;
+	function abridged(ids: string[]) {
+		if (ids.length <= EDGE * 2 + 1) return { head: ids, more: 0, tail: [] as string[] };
+		return {
+			head: ids.slice(0, EDGE),
+			more: ids.length - EDGE * 2,
+			tail: ids.slice(-EDGE)
+		};
+	}
+
 	function onWindowClick(e: MouseEvent) {
 		if (open && root && !root.contains(e.target as Node)) open = false;
 	}
@@ -158,6 +169,7 @@
 {#if confirm}
 	{@const keep = confirm.ids.filter((id) => !confirm!.lost.includes(id))}
 	{@const one = confirm.lost.length === 1}
+	{@const shown = abridged(confirm.lost)}
 	<div class="dialog-back" role="presentation">
 		<div
 			class="dialog"
@@ -175,7 +187,11 @@
 					: 'their readings, ratings'}, notes, copies and tags. Proceed?
 			</p>
 			<ul class="lost">
-				{#each confirm.lost as id (id)}<li>{titleOf(id)}</li>{/each}
+				{#each shown.head as id (id)}<li>{titleOf(id)}</li>{/each}
+				{#if shown.more}<li class="more">
+						… and {plural(shown.more, 'more book', 'more books')}
+					</li>{/if}
+				{#each shown.tail as id (id)}<li>{titleOf(id)}</li>{/each}
 			</ul>
 			<div class="row-end">
 				<button class="btn" type="button" onclick={() => (confirm = null)}>Cancel</button>
@@ -270,5 +286,10 @@
 		margin: 0 0 12px;
 		padding-left: 1.2em;
 		font-weight: 500;
+	}
+	.lost .more {
+		list-style: none;
+		color: var(--muted);
+		font-weight: 400;
 	}
 </style>

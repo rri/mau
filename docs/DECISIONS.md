@@ -2013,15 +2013,8 @@ it without losing anything.
 - "Copied", though the book strictly moves: the leave dialog's "Copy all
   my books" already calls this kind of transfer a copy.
 
-### A cleanup; the migrations stay (2026-11-29)
+### A cleanup (2026-11-29)
 
-- **The migrations were not collapsed.** Collapsing the 15 into one
-  baseline was tried (built both ways, the schemas matched exactly, and
-  maubooks.org could have adopted it on start), but anyone running an
-  older version elsewhere would then have to upgrade in two steps. The user
-  chose not to assume nobody does: the 15 stay, run once on a new install.
-  A collapse belongs at a versioned release ("upgrade to the last 0.x
-  first").
 - **Cleanup**: the leave option `mine` (no screen offers it since the leave
   dialog changed; only the app uses that endpoint) and an empty
   `delete_user_data` went; the API's own copies of "top of the shelved
@@ -2031,3 +2024,13 @@ it without losing anything.
   browser's store upgrade no longer spells out the step to version 2: any
   upgrade starts the copy afresh and keeps unsent changes, which is what
   that step did.
+
+### Long confirmations fit the screen (2026-11-29)
+
+- **A long list of books leaving the catalog is shortened**: more than 11,
+  and the dialog names the first five and the last five, with "… and N
+  more books" between (the user's suggestion). Eleven or fewer are all
+  named (shortening those would hide as many as it shows).
+- **Every dialog fits the screen**: taller than the window, it scrolls
+  inside itself, so its buttons are always in reach (they weren't: the
+  user had to Tab to them blind).

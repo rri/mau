@@ -447,6 +447,10 @@ html {
 	gap: 12px;
 	width: 100%;
 	max-width: 380px;
+	/* Never taller than the screen: a long one scrolls, buttons in reach. */
+	max-height: calc(100dvh - 40px);
+	overflow-y: auto;
+	overscroll-behavior: contain;
 }
 .dialog h3 {
 	margin: 0;

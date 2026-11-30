@@ -327,6 +327,43 @@ describe('Catalog', () => {
 		expect(screen.getByText('1 of 5 books')).toBeInTheDocument();
 	});
 
+	it('CAT-11 a long list of books leaving the catalog shows its first and last five', async () => {
+		const d = emptyData();
+		addLibrary(d, 'lib-personal', 'Personal Library', { isDefault: true });
+		const n = (i: number) => `Book ${String(i).padStart(2, '0')}`;
+		for (let i = 1; i <= 14; i++) addBook(d, { id: `b${i}`, title: n(i), author: 'A. Author' });
+		useLibrary(d);
+		render(Catalog);
+		await userEvent.click(screen.getByRole('checkbox', { name: 'Choose all 14' }));
+		await userEvent.click(screen.getByRole('button', { name: /^File in…/ }));
+		await userEvent.click(screen.getByRole('checkbox', { name: /Personal Library/ }));
+		const dialog = screen.getByRole('dialog', { name: 'Remove books from your catalog?' });
+		const items = within(dialog)
+			.getAllByRole('listitem')
+			.map((li) => li.textContent);
+		expect(items).toHaveLength(11);
+		expect(items[5]).toBe('… and 4 more books');
+		expect(within(dialog).getByRole('button', { name: 'Remove' })).toBeInTheDocument();
+		// Every one still goes.
+		await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect([...library.view.books.values()].filter((b) => !b.deleted)).toHaveLength(0);
+	});
+
+	it('CAT-11 eleven or fewer are all named', async () => {
+		const d = emptyData();
+		addLibrary(d, 'lib-personal', 'Personal Library', { isDefault: true });
+		for (let i = 1; i <= 11; i++) addBook(d, { id: `b${i}`, title: `Book ${i}`, author: 'A' });
+		useLibrary(d);
+		render(Catalog);
+		await userEvent.click(screen.getByRole('checkbox', { name: 'Choose all 11' }));
+		await userEvent.click(screen.getByRole('button', { name: /^File in…/ }));
+		await userEvent.click(screen.getByRole('checkbox', { name: /Personal Library/ }));
+		const dialog = screen.getByRole('dialog', { name: 'Remove books from your catalog?' });
+		expect(within(dialog).getAllByRole('listitem')).toHaveLength(11);
+		expect(within(dialog).queryByText(/more book/)).toBeNull();
+	});
+
 	it('CAT-11 in the grid, each cover has its checkbox', async () => {
 		useLibrary();
 		render(Catalog);
