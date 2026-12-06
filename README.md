@@ -15,6 +15,41 @@ optionally, an authenticator app.
 - What it defends against: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)
 - For programs using your library: [`docs/API.md`](docs/API.md)
 
+## Screenshots
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop-home-dark.png">
+    <img src="docs/screenshots/desktop-home-light.png" width="800" alt="Home on desktop: books in progress with pace estimates, a 14-day bar chart, and yearly totals">
+  </picture>
+  <br>
+  <sub>Home on desktop: books in progress with pace estimates, the last two weeks, and the year so far.</sub>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mobile-reading-dark.png">
+    <img src="docs/screenshots/mobile-reading-light.png" width="260" alt="Reading view on a phone: active books at the top with today's pages, shelved books below, and the bottom tab bar">
+  </picture>&nbsp;&nbsp;<picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mobile-catalog-dark.png">
+    <img src="docs/screenshots/mobile-catalog-light.png" width="260" alt="Catalog view on a phone: search, filters, tags, reading states, and shared libraries">
+  </picture>&nbsp;&nbsp;<picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mobile-public-dark.png">
+    <img src="docs/screenshots/mobile-public-light.png" width="260" alt="Published profile on a phone: chosen shelves shared publicly">
+  </picture>
+  <br>
+  <sub>On a phone: Reading (in your own order, one tap to log pages), Catalog (with tags and shared libraries), and a published profile.</sub>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop-book-dark.png">
+    <img src="docs/screenshots/desktop-book-light.png" width="800" alt="Book page on desktop: status, rating and private notes, tags, owned copies, and reading activity calendar">
+  </picture>
+  <br>
+  <sub>A book's page: progress, rating and private notes, tags, owned copies, and reading activity.</sub>
+</p>
+
 ## Building
 
 Requires Rust 1.96+, Node 26+, [just](https://github.com/casey/just), and
